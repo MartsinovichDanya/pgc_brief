@@ -37,7 +37,7 @@ type DatabaseConfig struct {
 }
 
 // DSN возвращает строку подключения к базе данных
-func (c DatabaseConfig) DSN() string {
+func (c *DatabaseConfig) DSN() string {
 	return fmt.Sprintf(
 		"host=%s port=%d dbname=%s user=%s password=%s sslmode=%s",
 		c.Host, c.Port, c.Name, c.User, c.Password, c.SSLMode,
@@ -107,14 +107,22 @@ func Load(configPath string) (*Config, error) {
 	viper.AutomaticEnv()
 
 	// Переопределение значений из переменных окружения
-	viper.BindEnv("database.host", "DATABASE_HOST")
-	viper.BindEnv("database.port", "DATABASE_PORT")
-	viper.BindEnv("database.name", "DATABASE_NAME")
-	viper.BindEnv("database.user", "DATABASE_USER")
-	viper.BindEnv("database.password", "DATABASE_PASSWORD")
-	viper.BindEnv("speech.api_key", "SPEECH_API_KEY")
-	viper.BindEnv("llm.api_key", "LLM_API_KEY")
-	viper.BindEnv("logger.level", "LOG_LEVEL")
+	envBindings := map[string]string{
+		"database.host":     "DATABASE_HOST",
+		"database.port":     "DATABASE_PORT",
+		"database.name":     "DATABASE_NAME",
+		"database.user":     "DATABASE_USER",
+		"database.password": "DATABASE_PASSWORD",
+		"speech.api_key":    "SPEECH_API_KEY",
+		"llm.api_key":       "LLM_API_KEY",
+		"logger.level":      "LOG_LEVEL",
+	}
+
+	for key, env := range envBindings {
+		if err := viper.BindEnv(key, env); err != nil {
+			return nil, fmt.Errorf("failed to bind env %s to %s: %w", key, env, err)
+		}
+	}
 
 	// Чтение конфигурационного файла
 	if err := viper.ReadInConfig(); err != nil {
