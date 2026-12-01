@@ -1,0 +1,46 @@
+# Пример конфигурации приложения pgc_brief
+
+server:
+  host: "localhost"
+  port: 8080
+
+database:
+  host: "localhost"
+  port: 5432
+  name: "pgc_brief"
+  user: "postgres"
+  password: "YOUR_PASSWORD_HERE"
+  sslmode: "disable"
+  max_open_conns: 25
+  max_idle_conns: 5
+  conn_max_lifetime: "5m"
+
+speech:
+  provider: "mock"  # mock | salutespeech | local
+  api_key: "YOUR_SPEECH_API_KEY"
+  timeout: "30s"
+  mock:
+    transcription: "Тестовая транскрипция"
+    delay: "2s"
+  local:
+    engine: "whisper"
+    model_path: "./models/whisper-base.bin"
+
+llm:
+  provider: "mock"  # mock | gigachat | ollama
+  api_key: "YOUR_LLM_API_KEY"
+  timeout: "60s"
+  mock:
+    summary: "Тестовая выжимка"
+    chat_response: "Тестовый ответ"
+  ollama:
+    base_url: "http://localhost:11434"
+    model: "llama3"
+
+worker:
+  max_concurrent: 3
+  queue_size: 100
+
+logger:
+  level: "info"
+  format: "json"
