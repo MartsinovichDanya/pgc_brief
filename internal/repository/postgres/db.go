@@ -5,14 +5,15 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
+	// pgx driver registration for sqlx
+	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/config"
 )
 
 // NewDB создаёт подключение к базе данных PostgreSQL.
-func NewDB(cfg config.DatabaseConfig) (*sqlx.DB, error) {
+func NewDB(cfg *config.DatabaseConfig) (*sqlx.DB, error) {
 	db, err := sqlx.Connect("pgx", cfg.DSN())
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
