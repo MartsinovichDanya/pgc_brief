@@ -1,0 +1,115 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
+	"github.com/MartsinovichDanya/pgc_brief/internal/repository"
+	"github.com/MartsinovichDanya/pgc_brief/internal/repository/postgres"
+)
+
+// MeetingService предоставляет бизнес-логику для работы с встречами.
+type MeetingService struct {
+	meetingRepo repository.MeetingRepository
+	taskRepo    repository.TaskRepository
+	meetingTx   *postgres.MeetingTaskTx
+}
+
+// NewMeetingService создаёт новый сервис встреч.
+func NewMeetingService(
+	meetingRepo repository.MeetingRepository,
+	taskRepo repository.TaskRepository,
+	meetingTx *postgres.MeetingTaskTx,
+) *MeetingService {
+	return &MeetingService{
+		meetingRepo: meetingRepo,
+		taskRepo:    taskRepo,
+		meetingTx:   meetingTx,
+	}
+}
+
+// LoadMeeting создаёт новую встречу и задачу обработки.
+func (s *MeetingService) LoadMeeting(ctx context.Context, userID, fileName string) (*domain.Meeting, *domain.ProcessingTask, error) {
+	now := time.Now()
+
+	meeting := &domain.Meeting{
+		ID:        uuid.New().String(),
+		UserID:    userID,
+		FileName:  fileName,
+		Status:    string(domain.TaskStatusCreated),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	task := &domain.ProcessingTask{
+		ID:        uuid.New().String(),
+		MeetingID: meeting.ID,
+		Status:    domain.TaskStatusCreated,
+		Error:     "",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	// Атомарное создание встречи и задачи
+	if err := s.meetingTx.CreateMeetingWithTask(ctx, meeting, task); err != nil {
+		return nil, nil, fmt.Errorf("failed to create meeting with task: %w", err)
+	}
+
+	return meeting, task, nil
+}
+
+// GetMeeting возвращает встречу по ID с проверкой прав доступа.
+func (s *MeetingService) GetMeeting(ctx context.Context, userID, meetingID string) (*domain.Meeting, error) {
+	meeting, err := s.meetingRepo.GetByIDAndUserID(ctx, meetingID, userID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, domain.ErrAccessDenied
+		}
+		return nil, fmt.Errorf("failed to get meeting: %w", err)
+	}
+	return meeting, nil
+}
+
+// ListMeetings возвращает список встреч пользователя с пагинацией.
+func (s *MeetingService) ListMeetings(ctx context.Context, userID string, limit, offset int) ([]domain.Meeting, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	meetings, total, err := s.meetingRepo.ListByUserID(ctx, userID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list meetings: %w", err)
+	}
+
+	return meetings, total, nil
+}
+
+// DeleteMeeting удаляет встречу с проверкой прав доступа.
+func (s *MeetingService) DeleteMeeting(ctx context.Context, userID, meetingID string) error {
+	if err := s.meetingTx.DeleteMeetingCascade(ctx, meetingID, userID); err != nil {
+		return fmt.Errorf("failed to delete meeting: %w", err)
+	}
+	return nil
+}
+
+// SearchMeetings выполняет поиск встреч по ключевому слову.
+func (s *MeetingService) SearchMeetings(ctx context.Context, userID, query string) ([]domain.Meeting, error) {
+	if query == "" {
+		return nil, fmt.Errorf("search query is empty")
+	}
+
+	meetings, err := s.meetingRepo.Search(ctx, userID, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to search meetings: %w", err)
+	}
+
+	return meetings, nil
+}
