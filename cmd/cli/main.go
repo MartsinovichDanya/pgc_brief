@@ -5,63 +5,35 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/MartsinovichDanya/pgc_brief/internal/app"
-	"github.com/MartsinovichDanya/pgc_brief/internal/config"
+	"github.com/MartsinovichDanya/pgc_brief/internal/client/http"
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
-	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
 )
 
 var (
-	userID      string
-	cfg         *config.Config
-	application *app.App
-	dispatcher  *handler.Dispatcher
+	userID     string
+	apiURL     string
+	httpClient *http.Client
 )
 
 func main() {
-	// Загрузка конфигурации
-	var err error
-	cfg, err = config.Load("configs/config.yaml")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: failed to load config: %v\n", err)
-		os.Exit(1)
-	}
-
-	// Создание приложения
-	application, err = app.NewApp(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: failed to create application: %v\n", err)
-		os.Exit(1)
-	}
-
-	// Запуск приложения
-	ctx := context.Background()
-	if err := application.Start(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: failed to start application: %v\n", err)
-		os.Exit(1)
-	}
-
-	// Создание dispatcher
-	dispatcher = handler.NewDispatcher(
-		application.UserService,
-		application.MeetingService,
-		application.ProcessingService,
-		application.ChatService,
-		application.WorkerPool,
-	)
-
-	// Запуск CLI
 	rootCmd := &cobra.Command{
 		Use:   "pgc_brief",
 		Short: "Умный помощник для конспектирования встреч",
 		Long:  "CLI-утилита для загрузки, обработки и поиска материалов встреч",
+		//nolint:revive // cmd parameter is required by Cobra API
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			// Инициализация HTTP клиента
+			httpClient = http.NewClient(apiURL, 30*time.Second)
+		},
 	}
 
-	// Глобальный флаг --user-id
+	// Глобальные флаги
 	rootCmd.PersistentFlags().StringVar(&userID, "user-id", "", "ID пользователя (обязательно)")
+	rootCmd.PersistentFlags().StringVar(&apiURL, "api-url", "http://localhost:8080", "URL API сервера")
 
 	// Добавление команд
 	rootCmd.AddCommand(startCmd())
@@ -78,9 +50,6 @@ func main() {
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
-
-	// Graceful shutdown
-	application.Shutdown()
 }
 
 // startCmd создаёт команду start.
@@ -95,7 +64,7 @@ func startCmd() *cobra.Command {
 			}
 
 			ctx := context.Background()
-			user, err := dispatcher.HandleStart(ctx, userID, domain.UserSourceCLI)
+			user, err := httpClient.Start(ctx, userID, domain.UserSourceCLI)
 			if err != nil {
 				return err
 			}
@@ -124,7 +93,7 @@ func loadCmd() *cobra.Command {
 			filePath := args[0]
 			ctx := context.Background()
 
-			meeting, task, err := dispatcher.HandleLoad(ctx, userID, filePath)
+			meeting, task, err := httpClient.Load(ctx, userID, filePath)
 			if err != nil {
 				return err
 			}
@@ -152,7 +121,7 @@ func listCmd() *cobra.Command {
 			}
 
 			ctx := context.Background()
-			meetings, total, err := dispatcher.HandleList(ctx, userID, 20, 0)
+			meetings, total, err := httpClient.List(ctx, userID)
 			if err != nil {
 				return err
 			}
@@ -194,7 +163,7 @@ func statusCmd() *cobra.Command {
 			meetingID := args[0]
 			ctx := context.Background()
 
-			task, err := dispatcher.HandleStatus(ctx, userID, meetingID)
+			task, err := httpClient.Status(ctx, userID, meetingID)
 			if err != nil {
 				return err
 			}
@@ -228,7 +197,7 @@ func getCmd() *cobra.Command {
 			meetingID := args[0]
 			ctx := context.Background()
 
-			meeting, err := dispatcher.HandleGet(ctx, userID, meetingID)
+			meeting, err := httpClient.Get(ctx, userID, meetingID)
 			if err != nil {
 				return err
 			}
@@ -259,7 +228,7 @@ func findCmd() *cobra.Command {
 			keyword := args[0]
 			ctx := context.Background()
 
-			meetings, err := dispatcher.HandleFind(ctx, userID, keyword)
+			meetings, err := httpClient.Search(ctx, userID, keyword)
 			if err != nil {
 				return err
 			}
@@ -308,7 +277,7 @@ func chatCmd() *cobra.Command {
 				meetingIDPtr = &meetingID
 			}
 
-			answer, err := dispatcher.HandleChat(ctx, userID, meetingIDPtr, question)
+			answer, err := httpClient.Chat(ctx, userID, meetingIDPtr, question)
 			if err != nil {
 				return err
 			}
@@ -338,7 +307,7 @@ func retryCmd() *cobra.Command {
 			meetingID := args[0]
 			ctx := context.Background()
 
-			task, err := dispatcher.HandleRetry(ctx, userID, meetingID)
+			task, err := httpClient.Retry(ctx, userID, meetingID)
 			if err != nil {
 				return err
 			}
@@ -366,7 +335,7 @@ func deleteCmd() *cobra.Command {
 			meetingID := args[0]
 			ctx := context.Background()
 
-			if err := dispatcher.HandleDelete(ctx, userID, meetingID); err != nil {
+			if err := httpClient.Delete(ctx, userID, meetingID); err != nil {
 				return err
 			}
 

@@ -1,0 +1,293 @@
+package http
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
+)
+
+// Client — HTTP клиент для взаимодействия с API сервером.
+type Client struct {
+	baseURL    string
+	httpClient *http.Client
+}
+
+// NewClient создаёт новый HTTP клиент.
+func NewClient(baseURL string, timeout time.Duration) *Client {
+	return &Client{
+		baseURL: baseURL,
+		httpClient: &http.Client{
+			Timeout: timeout,
+		},
+	}
+}
+
+// --- Request/Response структуры ---
+
+// StartRequest — запрос на регистрацию пользователя.
+type StartRequest struct {
+	UserID string `json:"user_id"`
+	Source string `json:"source"`
+}
+
+// LoadRequest — запрос на загрузку файла.
+type LoadRequest struct {
+	UserID   string `json:"user_id"`
+	FileName string `json:"file_name"`
+}
+
+// ChatRequest — запрос к чату.
+type ChatRequest struct {
+	UserID    string  `json:"user_id"`
+	MeetingID *string `json:"meeting_id"`
+	Question  string  `json:"question"`
+}
+
+// ErrorResponse — структура ошибки.
+type ErrorResponse struct {
+	Error string `json:"error"`
+}
+
+// LoadResponse — ответ на загрузку файла.
+type LoadResponse struct {
+	Meeting *domain.Meeting        `json:"meeting"`
+	Task    *domain.ProcessingTask `json:"task"`
+}
+
+// ListResponse — ответ на список встреч.
+type ListResponse struct {
+	Meetings []domain.Meeting `json:"meetings"`
+	Total    int              `json:"total"`
+}
+
+// SearchResponse — ответ на поиск.
+type SearchResponse struct {
+	Meetings []domain.Meeting `json:"meetings"`
+	Count    int              `json:"count"`
+}
+
+// ChatResponse — ответ на вопрос к LLM.
+type ChatResponse struct {
+	Answer string `json:"answer"`
+}
+
+// DeleteResponse — ответ на удаление.
+type DeleteResponse struct {
+	Message string `json:"message"`
+}
+
+// --- Методы клиента ---
+
+// Start регистрирует пользователя.
+func (c *Client) Start(ctx context.Context, userID, source string) (*domain.User, error) {
+	req := StartRequest{
+		UserID: userID,
+		Source: source,
+	}
+
+	var user domain.User
+	if err := c.post(ctx, "/api/users/start", req, &user); err != nil {
+		return nil, err
+	}
+
+	return &user, nil
+}
+
+// Load загружает файл для обработки.
+func (c *Client) Load(ctx context.Context, userID, fileName string) (*domain.Meeting, *domain.ProcessingTask, error) {
+	req := LoadRequest{
+		UserID:   userID,
+		FileName: fileName,
+	}
+
+	var resp LoadResponse
+	if err := c.post(ctx, "/api/meetings/load", req, &resp); err != nil {
+		return nil, nil, err
+	}
+
+	return resp.Meeting, resp.Task, nil
+}
+
+// List возвращает список встреч.
+func (c *Client) List(ctx context.Context, userID string) ([]domain.Meeting, int, error) {
+	url := fmt.Sprintf("/api/meetings?user_id=%s", userID)
+
+	var resp ListResponse
+	if err := c.get(ctx, url, &resp); err != nil {
+		return nil, 0, err
+	}
+
+	return resp.Meetings, resp.Total, nil
+}
+
+// Get возвращает информацию о встрече.
+func (c *Client) Get(ctx context.Context, userID, meetingID string) (*domain.Meeting, error) {
+	url := fmt.Sprintf("/api/meetings/%s?user_id=%s", meetingID, userID)
+
+	var meeting domain.Meeting
+	if err := c.get(ctx, url, &meeting); err != nil {
+		return nil, err
+	}
+
+	return &meeting, nil
+}
+
+// Status возвращает статус обработки.
+func (c *Client) Status(ctx context.Context, userID, meetingID string) (*domain.ProcessingTask, error) {
+	url := fmt.Sprintf("/api/meetings/%s/status?user_id=%s", meetingID, userID)
+
+	var task domain.ProcessingTask
+	if err := c.get(ctx, url, &task); err != nil {
+		return nil, err
+	}
+
+	return &task, nil
+}
+
+// Search выполняет поиск встреч.
+func (c *Client) Search(ctx context.Context, userID, query string) ([]domain.Meeting, error) {
+	url := fmt.Sprintf("/api/meetings/search?user_id=%s&query=%s", userID, query)
+
+	var resp SearchResponse
+	if err := c.get(ctx, url, &resp); err != nil {
+		return nil, err
+	}
+
+	return resp.Meetings, nil
+}
+
+// Chat задаёт вопрос LLM.
+func (c *Client) Chat(ctx context.Context, userID string, meetingID *string, question string) (string, error) {
+	req := ChatRequest{
+		UserID:    userID,
+		MeetingID: meetingID,
+		Question:  question,
+	}
+
+	var resp ChatResponse
+	if err := c.post(ctx, "/api/chat", req, &resp); err != nil {
+		return "", err
+	}
+
+	return resp.Answer, nil
+}
+
+// Retry перезапускает обработку встречи.
+func (c *Client) Retry(ctx context.Context, userID, meetingID string) (*domain.ProcessingTask, error) {
+	url := fmt.Sprintf("/api/meetings/%s/retry?user_id=%s", meetingID, userID)
+
+	var task domain.ProcessingTask
+	if err := c.post(ctx, url, nil, &task); err != nil {
+		return nil, err
+	}
+
+	return &task, nil
+}
+
+// Delete удаляет встречу.
+func (c *Client) Delete(ctx context.Context, userID, meetingID string) error {
+	url := fmt.Sprintf("/api/meetings/%s?user_id=%s", meetingID, userID)
+
+	var resp DeleteResponse
+	if err := c.delete(ctx, url, &resp); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// --- Вспомогательные методы ---
+
+// get выполняет GET запрос.
+func (c *Client) get(ctx context.Context, path string, result any) error {
+	url := c.baseURL + path
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	return c.handleResponse(resp, result)
+}
+
+// post выполняет POST запрос.
+func (c *Client) post(ctx context.Context, path string, body, result any) error {
+	url := c.baseURL + path
+
+	var reqBody io.Reader
+	if body != nil {
+		jsonData, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("failed to marshal request: %w", err)
+		}
+		reqBody = bytes.NewReader(jsonData)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, reqBody)
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	return c.handleResponse(resp, result)
+}
+
+// delete выполняет DELETE запрос.
+func (c *Client) delete(ctx context.Context, path string, result any) error {
+	url := c.baseURL + path
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, http.NoBody)
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	return c.handleResponse(resp, result)
+}
+
+// handleResponse обрабатывает HTTP ответ.
+func (c *Client) handleResponse(resp *http.Response, result any) error {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode >= 400 {
+		var errResp ErrorResponse
+		if err := json.Unmarshal(body, &errResp); err != nil {
+			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		}
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, errResp.Error)
+	}
+
+	if result != nil {
+		if err := json.Unmarshal(body, result); err != nil {
+			return fmt.Errorf("failed to unmarshal response: %w", err)
+		}
+	}
+
+	return nil
+}
