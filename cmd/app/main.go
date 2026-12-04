@@ -16,7 +16,6 @@ func main() {
 	// Загрузка конфигурации
 	cfg, err := config.Load("configs/config.yaml")
 	if err != nil {
-		// Используем стандартный логгер, так как наш ещё не инициализирован
 		panic("failed to load config: " + err.Error())
 	}
 

@@ -1,0 +1,339 @@
+package http
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"go.uber.org/zap"
+
+	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
+	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
+)
+
+// Handlers — HTTP хендлеры API.
+type Handlers struct {
+	dispatcher *handler.Dispatcher
+	logger     *zap.Logger
+}
+
+// NewHandlers создаёт новый обработчик HTTP запросов.
+func NewHandlers(dispatcher *handler.Dispatcher, logger *zap.Logger) *Handlers {
+	return &Handlers{
+		dispatcher: dispatcher,
+		logger:     logger,
+	}
+}
+
+// --- Request/Response структуры ---
+
+// StartRequest — запрос на регистрацию пользователя.
+type StartRequest struct {
+	UserID string `json:"user_id"`
+	Source string `json:"source"`
+}
+
+// LoadRequest — запрос на загрузку файла.
+type LoadRequest struct {
+	UserID   string `json:"user_id"`
+	FileName string `json:"file_name"`
+}
+
+// ListRequest — параметры списка встреч.
+type ListRequest struct {
+	UserID string `json:"user_id"`
+	Limit  int    `json:"limit"`
+	Offset int    `json:"offset"`
+}
+
+// ChatRequest — запрос к чату.
+type ChatRequest struct {
+	UserID    string  `json:"user_id"`
+	MeetingID *string `json:"meeting_id"` // nil — вопрос ко всем встречам
+	Question  string  `json:"question"`
+}
+
+// ErrorResponse — структура ошибки.
+type ErrorResponse struct {
+	Error string `json:"error"`
+}
+
+// --- Хендлеры ---
+
+// HandleHealth — проверка работоспособности.
+
+//nolint:revive // r parameter is required by http.Handler interface
+func (h *Handlers) HandleHealth(w http.ResponseWriter, r *http.Request) {
+	respondJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// HandleStart — регистрация пользователя.
+func (h *Handlers) HandleStart(w http.ResponseWriter, r *http.Request) {
+	var req StartRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if req.UserID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	if req.Source == "" {
+		req.Source = domain.UserSourceCLI
+	}
+
+	user, err := h.dispatcher.HandleStart(r.Context(), req.UserID, req.Source)
+	if err != nil {
+		h.logger.Error("handle start failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, user)
+}
+
+// HandleLoad — загрузка файла для обработки.
+func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
+	var req LoadRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if req.UserID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	if req.FileName == "" {
+		respondError(w, http.StatusBadRequest, "file_name is required")
+		return
+	}
+
+	meeting, task, err := h.dispatcher.HandleLoad(r.Context(), req.UserID, req.FileName)
+	if err != nil {
+		h.logger.Error("handle load failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusCreated, map[string]any{
+		"meeting": meeting,
+		"task":    task,
+	})
+}
+
+// HandleList — список встреч.
+func (h *Handlers) HandleList(w http.ResponseWriter, r *http.Request) {
+	userID := r.URL.Query().Get("user_id")
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	meetings, total, err := h.dispatcher.HandleList(r.Context(), userID, 20, 0)
+	if err != nil {
+		h.logger.Error("handle list failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{
+		"meetings": meetings,
+		"total":    total,
+	})
+}
+
+// HandleGet — получить встречу.
+func (h *Handlers) HandleGet(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+	userID := r.URL.Query().Get("user_id")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	meeting, err := h.dispatcher.HandleGet(r.Context(), userID, meetingID)
+	if err != nil {
+		if errors.Is(err, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			respondError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		h.logger.Error("handle get failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, meeting)
+}
+
+// HandleStatus — статус обработки.
+func (h *Handlers) HandleStatus(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+	userID := r.URL.Query().Get("user_id")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	task, err := h.dispatcher.HandleStatus(r.Context(), userID, meetingID)
+	if err != nil {
+		if errors.Is(err, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			respondError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		h.logger.Error("handle status failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, task)
+}
+
+// HandleSearch — поиск встреч.
+func (h *Handlers) HandleSearch(w http.ResponseWriter, r *http.Request) {
+	userID := r.URL.Query().Get("user_id")
+	query := r.URL.Query().Get("query")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	if query == "" {
+		respondError(w, http.StatusBadRequest, "query is required")
+		return
+	}
+
+	meetings, err := h.dispatcher.HandleFind(r.Context(), userID, query)
+	if err != nil {
+		h.logger.Error("handle search failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{
+		"meetings": meetings,
+		"count":    len(meetings),
+	})
+}
+
+// HandleChat — вопрос к LLM.
+func (h *Handlers) HandleChat(w http.ResponseWriter, r *http.Request) {
+	var req ChatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if req.UserID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	if req.Question == "" {
+		respondError(w, http.StatusBadRequest, "question is required")
+		return
+	}
+
+	answer, err := h.dispatcher.HandleChat(r.Context(), req.UserID, req.MeetingID, req.Question)
+	if err != nil {
+		if errors.Is(err, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		h.logger.Error("handle chat failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]string{
+		"answer": answer,
+	})
+}
+
+// HandleRetry — повторная обработка.
+func (h *Handlers) HandleRetry(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+	userID := r.URL.Query().Get("user_id")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	task, err := h.dispatcher.HandleRetry(r.Context(), userID, meetingID)
+	if err != nil {
+		if errors.Is(err, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, domain.ErrInvalidStatus) {
+			respondError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.logger.Error("handle retry failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, task)
+}
+
+// HandleDelete — удаление встречи.
+func (h *Handlers) HandleDelete(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+	userID := r.URL.Query().Get("user_id")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	if err := h.dispatcher.HandleDelete(r.Context(), userID, meetingID); err != nil {
+		if errors.Is(err, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			respondError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		h.logger.Error("handle delete failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]string{
+		"message": "meeting deleted successfully",
+	})
+}
+
+// --- Утилиты ---
+
+// respondJSON отправляет JSON ответ.
+func respondJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		http.Error(w, "failed to encode response", http.StatusInternalServerError)
+	}
+}
+
+// respondError отправляет JSON ошибку.
+func respondError(w http.ResponseWriter, status int, message string) {
+	respondJSON(w, status, ErrorResponse{Error: message})
+}

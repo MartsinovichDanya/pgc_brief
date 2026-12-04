@@ -3,10 +3,13 @@ package app
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
 	"github.com/jmoiron/sqlx"
 	"go.uber.org/zap"
 
+	httpapi "github.com/MartsinovichDanya/pgc_brief/internal/api/http"
 	"github.com/MartsinovichDanya/pgc_brief/internal/config"
 	"github.com/MartsinovichDanya/pgc_brief/internal/llm"
 	"github.com/MartsinovichDanya/pgc_brief/internal/logger"
@@ -26,6 +29,7 @@ type App struct {
 	ProcessingService *service.ProcessingService
 	ChatService       *service.ChatService
 	WorkerPool        *worker.Pool
+	HTTPServer        *httpapi.Server
 }
 
 // NewApp создаёт и настраивает приложение.
@@ -88,6 +92,14 @@ func NewApp(cfg *config.Config) (*App, error) {
 		log,
 	)
 
+	// Создание HTTP сервера
+	httpServer := httpapi.NewServer(
+		cfg.Server.Host,
+		cfg.Server.Port,
+		handler.NewDispatcher(userService, meetingService, processingService, chatService, workerPool),
+		log,
+	)
+
 	return &App{
 		Config:            cfg,
 		Logger:            log,
@@ -97,6 +109,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 		ProcessingService: processingService,
 		ChatService:       chatService,
 		WorkerPool:        workerPool,
+		HTTPServer:        httpServer,
 	}, nil
 }
 
@@ -110,8 +123,14 @@ func (a *App) Start(ctx context.Context) error {
 	// Восстанавливаем незавершённые задачи
 	if err := a.WorkerPool.RecoverPendingTasks(ctx); err != nil {
 		a.Logger.Error("failed to recover pending tasks", zap.Error(err))
-		// Не прерываем запуск, просто логируем ошибку
 	}
+
+	// Запускаем HTTP сервер в отдельной горутине
+	go func() {
+		if err := a.HTTPServer.Start(); err != nil {
+			a.Logger.Error("HTTP server error", zap.Error(err))
+		}
+	}()
 
 	a.Logger.Info("application started successfully")
 	return nil
@@ -120,6 +139,13 @@ func (a *App) Start(ctx context.Context) error {
 // Shutdown корректно завершает работу приложения.
 func (a *App) Shutdown() {
 	a.Logger.Info("shutting down application")
+
+	// Останавливаем HTTP сервер
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := a.HTTPServer.Shutdown(ctx); err != nil {
+		a.Logger.Error("failed to shutdown HTTP server", zap.Error(err))
+	}
 
 	// Останавливаем worker pool
 	a.WorkerPool.Shutdown()
