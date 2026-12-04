@@ -2,10 +2,10 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -44,7 +44,7 @@ func (r *UserRepo) GetByExternalID(ctx context.Context, externalID, source strin
 	var user domain.User
 	err := r.db.GetContext(ctx, &user, query, externalID, source)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get user by external_id: %w", err)
@@ -62,7 +62,7 @@ func (r *UserRepo) GetByID(ctx context.Context, id string) (*domain.User, error)
 	var user domain.User
 	err := r.db.GetContext(ctx, &user, query, id)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get user by id: %w", err)

@@ -34,4 +34,5 @@ go.work.sum
 # .vscode/
 
 configs/config.yaml
-bin
+bin/
+uploads/
