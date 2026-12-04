@@ -2,10 +2,10 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -46,7 +46,7 @@ func (r *SummaryRepo) GetByMeetingID(ctx context.Context, meetingID string) (*do
 	var s domain.Summary
 	err := r.db.GetContext(ctx, &s, query, meetingID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get summary by meeting_id: %w", err)

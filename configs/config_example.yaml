@@ -44,3 +44,7 @@ worker:
 logger:
   level: "info"
   format: "json"
+
+uploads:
+  path: "./uploads"
+  max_size_mb: 100

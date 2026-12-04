@@ -15,12 +15,19 @@ type Config struct {
 	LLM      LLMConfig      `mapstructure:"llm"`
 	Worker   WorkerConfig   `mapstructure:"worker"`
 	Logger   LoggerConfig   `mapstructure:"logger"`
+	Uploads  UploadsConfig  `mapstructure:"uploads"` // ← Добавить
 }
 
 // ServerConfig — конфигурация сервера
 type ServerConfig struct {
 	Host string `mapstructure:"host"`
 	Port int    `mapstructure:"port"`
+}
+
+// UploadsConfig — конфигурация хранилища загруженных файлов.
+type UploadsConfig struct {
+	Path      string `mapstructure:"path"`
+	MaxSizeMB int    `mapstructure:"max_size_mb"`
 }
 
 // DatabaseConfig — конфигурация базы данных

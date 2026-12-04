@@ -83,6 +83,7 @@ func loadCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "load <path>",
 		Short: "Загрузка файла для обработки",
+		Long:  "Загрузка аудиофайла или тестового файла для обработки. Путь должен указывать на существующий файл.",
 		Args:  cobra.ExactArgs(1),
 		//nolint:revive // cmd parameter is required by Cobra API
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -91,6 +92,20 @@ func loadCmd() *cobra.Command {
 			}
 
 			filePath := args[0]
+
+			// Проверяем, что файл существует
+			fileInfo, err := os.Stat(filePath)
+			if err != nil {
+				if os.IsNotExist(err) {
+					return fmt.Errorf("file not found: %s", filePath)
+				}
+				return fmt.Errorf("failed to stat file: %w", err)
+			}
+
+			if fileInfo.IsDir() {
+				return fmt.Errorf("path is a directory, not a file: %s", filePath)
+			}
+
 			ctx := context.Background()
 
 			meeting, task, err := httpClient.Load(ctx, userID, filePath)
@@ -98,9 +113,10 @@ func loadCmd() *cobra.Command {
 				return err
 			}
 
-			fmt.Printf("✅ Встреча загружена\n")
+			fmt.Printf("✅ Файл загружен\n")
 			fmt.Printf("   Meeting ID: %s\n", meeting.ID)
 			fmt.Printf("   File: %s\n", meeting.FileName)
+			fmt.Printf("   Size: %d bytes\n", fileInfo.Size())
 			fmt.Printf("   Task ID: %s\n", task.ID)
 			fmt.Printf("   Status: %s\n", task.Status)
 			fmt.Printf("\nИспользуйте 'status %s' для проверки прогресса обработки\n", meeting.ID)

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -34,12 +37,6 @@ func NewClient(baseURL string, timeout time.Duration) *Client {
 type StartRequest struct {
 	UserID string `json:"user_id"`
 	Source string `json:"source"`
-}
-
-// LoadRequest — запрос на загрузку файла.
-type LoadRequest struct {
-	UserID   string `json:"user_id"`
-	FileName string `json:"file_name"`
 }
 
 // ChatRequest — запрос к чату.
@@ -100,18 +97,57 @@ func (c *Client) Start(ctx context.Context, userID, source string) (*domain.User
 }
 
 // Load загружает файл для обработки.
-func (c *Client) Load(ctx context.Context, userID, fileName string) (*domain.Meeting, *domain.ProcessingTask, error) {
-	req := LoadRequest{
-		UserID:   userID,
-		FileName: fileName,
+func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Meeting, *domain.ProcessingTask, error) {
+	// Открываем файл
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to open file: %w", err)
+	}
+	defer file.Close()
+
+	// Создаём multipart form
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+
+	// Добавляем user_id
+	if err := writer.WriteField("user_id", userID); err != nil {
+		return nil, nil, fmt.Errorf("failed to write user_id field: %w", err)
 	}
 
-	var resp LoadResponse
-	if err := c.post(ctx, "/api/meetings/load", req, &resp); err != nil {
+	// Добавляем файл
+	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create form file: %w", err)
+	}
+
+	if _, err := io.Copy(part, file); err != nil {
+		return nil, nil, fmt.Errorf("failed to copy file content: %w", err)
+	}
+
+	if err := writer.Close(); err != nil {
+		return nil, nil, fmt.Errorf("failed to close multipart writer: %w", err)
+	}
+
+	// Отправляем запрос
+	url := c.baseURL + "/api/meetings/load"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var loadResp LoadResponse
+	if err := c.handleResponse(resp, &loadResp); err != nil {
 		return nil, nil, err
 	}
 
-	return resp.Meeting, resp.Task, nil
+	return loadResp.Meeting, loadResp.Task, nil
 }
 
 // List возвращает список встреч.

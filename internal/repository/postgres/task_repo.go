@@ -2,10 +2,10 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -49,7 +49,7 @@ func (r *TaskRepo) GetByMeetingID(ctx context.Context, meetingID string) (*domai
 	var task domain.ProcessingTask
 	err := r.db.GetContext(ctx, &task, query, meetingID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get task by meeting_id: %w", err)
@@ -67,7 +67,7 @@ func (r *TaskRepo) GetByID(ctx context.Context, id string) (*domain.ProcessingTa
 	var task domain.ProcessingTask
 	err := r.db.GetContext(ctx, &task, query, id)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get task by id: %w", err)

@@ -2,10 +2,10 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -47,7 +47,7 @@ func (r *MeetingRepo) GetByID(ctx context.Context, id string) (*domain.Meeting, 
 	var meeting domain.Meeting
 	err := r.db.GetContext(ctx, &meeting, query, id)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get meeting by id: %w", err)
@@ -65,7 +65,7 @@ func (r *MeetingRepo) GetByIDAndUserID(ctx context.Context, id, userID string) (
 	var meeting domain.Meeting
 	err := r.db.GetContext(ctx, &meeting, query, id, userID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get meeting by id and user_id: %w", err)

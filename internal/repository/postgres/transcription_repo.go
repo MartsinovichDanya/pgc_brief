@@ -2,10 +2,10 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -46,7 +46,7 @@ func (r *TranscriptionRepo) GetByMeetingID(ctx context.Context, meetingID string
 	var t domain.Transcription
 	err := r.db.GetContext(ctx, &t, query, meetingID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrNotFound
 		}
 		return nil, fmt.Errorf("failed to get transcription by meeting_id: %w", err)

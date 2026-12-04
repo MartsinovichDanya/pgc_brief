@@ -3,9 +3,13 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -32,12 +36,6 @@ func NewHandlers(dispatcher *handler.Dispatcher, logger *zap.Logger) *Handlers {
 type StartRequest struct {
 	UserID string `json:"user_id"`
 	Source string `json:"source"`
-}
-
-// LoadRequest — запрос на загрузку файла.
-type LoadRequest struct {
-	UserID   string `json:"user_id"`
-	FileName string `json:"file_name"`
 }
 
 // ListRequest — параметры списка встреч.
@@ -97,30 +95,71 @@ func (h *Handlers) HandleStart(w http.ResponseWriter, r *http.Request) {
 
 // HandleLoad — загрузка файла для обработки.
 func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
-	var req LoadRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondError(w, http.StatusBadRequest, "invalid request body")
+	// Ограничение размера файла (100 MB)
+	r.Body = http.MaxBytesReader(w, r.Body, 100<<20)
+
+	if err := r.ParseMultipartForm(100 << 20); err != nil {
+		respondError(w, http.StatusBadRequest, "failed to parse multipart form: file too large or invalid format")
 		return
 	}
 
-	if req.UserID == "" {
+	userID := r.FormValue("user_id")
+	if userID == "" {
 		respondError(w, http.StatusBadRequest, "user_id is required")
 		return
 	}
 
-	if req.FileName == "" {
-		respondError(w, http.StatusBadRequest, "file_name is required")
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "file is required")
+		return
+	}
+	defer file.Close()
+
+	// Создаём директорию для загрузок, если её нет
+	uploadsDir := "uploads"
+	if err := os.MkdirAll(uploadsDir, 0o755); err != nil {
+		h.logger.Error("failed to create uploads directory", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, "failed to create uploads directory")
 		return
 	}
 
-	meeting, task, err := h.dispatcher.HandleLoad(r.Context(), req.UserID, req.FileName)
+	// Генерируем уникальное имя файла
+	ext := filepath.Ext(header.Filename)
+	uniqueName := uuid.New().String() + ext
+	filePath := filepath.Join(uploadsDir, uniqueName)
+
+	// Сохраняем файл на диск
+	dst, err := os.Create(filePath)
+	if err != nil {
+		h.logger.Error("failed to create file", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, "failed to save file")
+		return
+	}
+	defer dst.Close()
+
+	if _, err := io.Copy(dst, file); err != nil {
+		h.logger.Error("failed to write file", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, "failed to save file")
+		return
+	}
+
+	h.logger.Info("file uploaded",
+		zap.String("user_id", userID),
+		zap.String("original_name", header.Filename),
+		zap.String("saved_path", filePath),
+		zap.Int64("size", header.Size),
+	)
+
+	// Создаём встречу и задачу
+	meeting, task, err := h.dispatcher.HandleLoad(r.Context(), userID, filePath)
 	if err != nil {
 		h.logger.Error("handle load failed", zap.Error(err))
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	respondJSON(w, http.StatusCreated, map[string]any{
+	respondJSON(w, http.StatusCreated, map[string]interface{}{
 		"meeting": meeting,
 		"task":    task,
 	})
