@@ -97,11 +97,12 @@ func (c *Client) Start(ctx context.Context, userID, source string) (*domain.User
 }
 
 // Load загружает файл для обработки.
+// Load загружает файл для обработки.
 func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Meeting, *domain.ProcessingTask, error) {
 	// Открываем файл
-	file, err := os.Open(filePath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to open file: %w", err)
+	file, openErr := os.Open(filePath)
+	if openErr != nil {
+		return nil, nil, fmt.Errorf("failed to open file: %w", openErr)
 	}
 	defer file.Close()
 
@@ -110,41 +111,41 @@ func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Mee
 	writer := multipart.NewWriter(&body)
 
 	// Добавляем user_id
-	if err := writer.WriteField("user_id", userID); err != nil {
-		return nil, nil, fmt.Errorf("failed to write user_id field: %w", err)
+	if fieldErr := writer.WriteField("user_id", userID); fieldErr != nil {
+		return nil, nil, fmt.Errorf("failed to write user_id field: %w", fieldErr)
 	}
 
 	// Добавляем файл
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create form file: %w", err)
+	part, partErr := writer.CreateFormFile("file", filepath.Base(filePath))
+	if partErr != nil {
+		return nil, nil, fmt.Errorf("failed to create form file: %w", partErr)
 	}
 
-	if _, err := io.Copy(part, file); err != nil {
-		return nil, nil, fmt.Errorf("failed to copy file content: %w", err)
+	if _, copyErr := io.Copy(part, file); copyErr != nil {
+		return nil, nil, fmt.Errorf("failed to copy file content: %w", copyErr)
 	}
 
-	if err := writer.Close(); err != nil {
-		return nil, nil, fmt.Errorf("failed to close multipart writer: %w", err)
+	if closeErr := writer.Close(); closeErr != nil {
+		return nil, nil, fmt.Errorf("failed to close multipart writer: %w", closeErr)
 	}
 
 	// Отправляем запрос
 	url := c.baseURL + "/api/meetings/load"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create request: %w", err)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
+	if reqErr != nil {
+		return nil, nil, fmt.Errorf("failed to create request: %w", reqErr)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to send request: %w", err)
+	resp, doErr := c.httpClient.Do(req)
+	if doErr != nil {
+		return nil, nil, fmt.Errorf("failed to send request: %w", doErr)
 	}
 	defer resp.Body.Close()
 
 	var loadResp LoadResponse
-	if err := c.handleResponse(resp, &loadResp); err != nil {
-		return nil, nil, err
+	if handleErr := c.handleResponse(resp, &loadResp); handleErr != nil {
+		return nil, nil, handleErr
 	}
 
 	return loadResp.Meeting, loadResp.Task, nil

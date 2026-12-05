@@ -20,13 +20,15 @@ import (
 type Handlers struct {
 	dispatcher *handler.Dispatcher
 	logger     *zap.Logger
+	uploadsDir string
 }
 
 // NewHandlers создаёт новый обработчик HTTP запросов.
-func NewHandlers(dispatcher *handler.Dispatcher, logger *zap.Logger) *Handlers {
+func NewHandlers(dispatcher *handler.Dispatcher, logger *zap.Logger, uploadsDir string) *Handlers {
 	return &Handlers{
 		dispatcher: dispatcher,
 		logger:     logger,
+		uploadsDir: uploadsDir,
 	}
 }
 
@@ -98,7 +100,7 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 	// Ограничение размера файла (100 MB)
 	r.Body = http.MaxBytesReader(w, r.Body, 100<<20)
 
-	if err := r.ParseMultipartForm(100 << 20); err != nil {
+	if parseErr := r.ParseMultipartForm(100 << 20); parseErr != nil {
 		respondError(w, http.StatusBadRequest, "failed to parse multipart form: file too large or invalid format")
 		return
 	}
@@ -109,17 +111,16 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, header, err := r.FormFile("file")
-	if err != nil {
+	file, header, fileErr := r.FormFile("file")
+	if fileErr != nil {
 		respondError(w, http.StatusBadRequest, "file is required")
 		return
 	}
 	defer file.Close()
 
 	// Создаём директорию для загрузок, если её нет
-	uploadsDir := "uploads"
-	if err := os.MkdirAll(uploadsDir, 0o755); err != nil {
-		h.logger.Error("failed to create uploads directory", zap.Error(err))
+	if mkdirErr := os.MkdirAll(h.uploadsDir, 0o755); mkdirErr != nil {
+		h.logger.Error("failed to create uploads directory", zap.Error(mkdirErr))
 		respondError(w, http.StatusInternalServerError, "failed to create uploads directory")
 		return
 	}
@@ -127,19 +128,19 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 	// Генерируем уникальное имя файла
 	ext := filepath.Ext(header.Filename)
 	uniqueName := uuid.New().String() + ext
-	filePath := filepath.Join(uploadsDir, uniqueName)
+	filePath := filepath.Join(h.uploadsDir, uniqueName)
 
 	// Сохраняем файл на диск
-	dst, err := os.Create(filePath)
-	if err != nil {
-		h.logger.Error("failed to create file", zap.Error(err))
+	dst, createErr := os.Create(filePath)
+	if createErr != nil {
+		h.logger.Error("failed to create file", zap.Error(createErr))
 		respondError(w, http.StatusInternalServerError, "failed to save file")
 		return
 	}
 	defer dst.Close()
 
-	if _, err := io.Copy(dst, file); err != nil {
-		h.logger.Error("failed to write file", zap.Error(err))
+	if _, copyErr := io.Copy(dst, file); copyErr != nil {
+		h.logger.Error("failed to write file", zap.Error(copyErr))
 		respondError(w, http.StatusInternalServerError, "failed to save file")
 		return
 	}
@@ -152,10 +153,10 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 	)
 
 	// Создаём встречу и задачу
-	meeting, task, err := h.dispatcher.HandleLoad(r.Context(), userID, filePath)
-	if err != nil {
-		h.logger.Error("handle load failed", zap.Error(err))
-		respondError(w, http.StatusInternalServerError, err.Error())
+	meeting, task, loadErr := h.dispatcher.HandleLoad(r.Context(), userID, filePath)
+	if loadErr != nil {
+		h.logger.Error("handle load failed", zap.Error(loadErr))
+		respondError(w, http.StatusInternalServerError, loadErr.Error())
 		return
 	}
 
