@@ -98,6 +98,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 		cfg.Server.Port,
 		handler.NewDispatcher(userService, meetingService, processingService, chatService, workerPool),
 		log,
+		cfg.Uploads.Path,
 	)
 
 	return &App{
@@ -117,18 +118,15 @@ func NewApp(cfg *config.Config) (*App, error) {
 func (a *App) Start(ctx context.Context) error {
 	a.Logger.Info("starting application")
 
-	// Запускаем worker pool
 	a.WorkerPool.Start()
 
-	// Восстанавливаем незавершённые задачи
-	if err := a.WorkerPool.RecoverPendingTasks(ctx); err != nil {
-		a.Logger.Error("failed to recover pending tasks", zap.Error(err))
+	if recoverErr := a.WorkerPool.RecoverPendingTasks(ctx); recoverErr != nil {
+		a.Logger.Error("failed to recover pending tasks", zap.Error(recoverErr))
 	}
 
-	// Запускаем HTTP сервер в отдельной горутине
 	go func() {
-		if err := a.HTTPServer.Start(); err != nil {
-			a.Logger.Error("HTTP server error", zap.Error(err))
+		if startErr := a.HTTPServer.Start(); startErr != nil {
+			a.Logger.Error("HTTP server error", zap.Error(startErr))
 		}
 	}()
 
@@ -140,19 +138,16 @@ func (a *App) Start(ctx context.Context) error {
 func (a *App) Shutdown() {
 	a.Logger.Info("shutting down application")
 
-	// Останавливаем HTTP сервер
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := a.HTTPServer.Shutdown(ctx); err != nil {
-		a.Logger.Error("failed to shutdown HTTP server", zap.Error(err))
+	if shutdownErr := a.HTTPServer.Shutdown(shutdownCtx); shutdownErr != nil {
+		a.Logger.Error("failed to shutdown HTTP server", zap.Error(shutdownErr))
 	}
 
-	// Останавливаем worker pool
 	a.WorkerPool.Shutdown()
 
-	// Закрываем соединение с БД
-	if err := a.DB.Close(); err != nil {
-		a.Logger.Error("failed to close database connection", zap.Error(err))
+	if dbCloseErr := a.DB.Close(); dbCloseErr != nil {
+		a.Logger.Error("failed to close database connection", zap.Error(dbCloseErr))
 	}
 
 	a.Logger.Info("application shutdown complete")

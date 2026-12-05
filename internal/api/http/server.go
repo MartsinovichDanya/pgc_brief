@@ -21,7 +21,7 @@ type Server struct {
 }
 
 // NewServer создаёт новый HTTP сервер.
-func NewServer(host string, port int, dispatcher *handler.Dispatcher, logger *zap.Logger) *Server {
+func NewServer(host string, port int, dispatcher *handler.Dispatcher, logger *zap.Logger, uploadsDir string) *Server {
 	s := &Server{
 		router: chi.NewRouter(),
 		logger: logger,
@@ -34,7 +34,7 @@ func NewServer(host string, port int, dispatcher *handler.Dispatcher, logger *za
 	s.router.Use(chimiddleware.Timeout(60 * time.Second))
 
 	// Регистрация маршрутов
-	s.registerRoutes(dispatcher)
+	s.registerRoutes(dispatcher, uploadsDir)
 
 	// HTTP сервер
 	s.httpServer = &http.Server{
@@ -67,8 +67,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // registerRoutes регистрирует все маршруты API.
-func (s *Server) registerRoutes(dispatcher *handler.Dispatcher) {
-	h := NewHandlers(dispatcher, s.logger)
+func (s *Server) registerRoutes(dispatcher *handler.Dispatcher, uploadsDir string) {
+	h := NewHandlers(dispatcher, s.logger, uploadsDir)
 
 	s.router.Route("/api", func(r chi.Router) {
 		// Пользователи
