@@ -92,11 +92,16 @@ func NewApp(cfg *config.Config) (*App, error) {
 		log,
 	)
 
+	dispatcher := handler.NewDispatcher(
+		userService, meetingService, processingService, chatService, workerPool,
+		transcriptionRepo, summaryRepo,
+	)
+
 	// Создание HTTP сервера
 	httpServer := httpapi.NewServer(
 		cfg.Server.Host,
 		cfg.Server.Port,
-		handler.NewDispatcher(userService, meetingService, processingService, chatService, workerPool),
+		dispatcher,
 		log,
 		cfg.Uploads.Path,
 	)

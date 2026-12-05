@@ -202,7 +202,7 @@ func statusCmd() *cobra.Command {
 func getCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <meeting_id>",
-		Short: "Получить информацию о встрече",
+		Short: "Получить транскрипцию встречи",
 		Args:  cobra.ExactArgs(1),
 		//nolint:revive // cmd parameter is required by Cobra API
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -213,17 +213,30 @@ func getCmd() *cobra.Command {
 			meetingID := args[0]
 			ctx := context.Background()
 
-			meeting, err := httpClient.Get(ctx, userID, meetingID)
+			result, err := httpClient.GetFull(ctx, userID, meetingID)
 			if err != nil {
 				return err
 			}
 
-			fmt.Printf("📄 Информация о встрече\n")
-			fmt.Printf("   ID: %s\n", meeting.ID)
-			fmt.Printf("   File: %s\n", meeting.FileName)
-			fmt.Printf("   Status: %s\n", meeting.Status)
-			fmt.Printf("   Created: %s\n", meeting.CreatedAt.Format("2006-01-02 15:04:05"))
-			fmt.Printf("   Updated: %s\n", meeting.UpdatedAt.Format("2006-01-02 15:04:05"))
+			fmt.Printf("📄 Встреча: %s\n", result.Meeting.ID)
+			fmt.Printf("📁 Файл: %s\n", result.Meeting.FileName)
+			fmt.Printf("📊 Статус: %s\n", result.Meeting.Status)
+			fmt.Printf("📅 Создано: %s\n\n", result.Meeting.CreatedAt.Format("2006-01-02 15:04:05"))
+
+			if result.Transcription != nil {
+				fmt.Printf("📝 Транскрипция:\n")
+				fmt.Printf("%s\n\n", result.Transcription.Text)
+			} else {
+				fmt.Printf("📝 Транскрипция: ещё не готова\n\n")
+			}
+
+			if result.Summary != nil {
+				fmt.Printf("📋 Краткая выжимка:\n")
+				fmt.Printf("%s\n", result.Summary.Text)
+			} else {
+				fmt.Printf("📋 Краткая выжимка: ещё не готова\n")
+			}
+
 			return nil
 		},
 	}
