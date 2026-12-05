@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
+	"github.com/MartsinovichDanya/pgc_brief/internal/repository"
 	"github.com/MartsinovichDanya/pgc_brief/internal/service"
 	"github.com/MartsinovichDanya/pgc_brief/internal/worker"
 )
@@ -16,6 +17,8 @@ type Dispatcher struct {
 	processingService *service.ProcessingService
 	chatService       *service.ChatService
 	workerPool        *worker.Pool
+	transcriptionRepo repository.TranscriptionRepository
+	summaryRepo       repository.SummaryRepository
 }
 
 // NewDispatcher создаёт новый обработчик команд.
@@ -25,6 +28,8 @@ func NewDispatcher(
 	processingService *service.ProcessingService,
 	chatService *service.ChatService,
 	workerPool *worker.Pool,
+	transcriptionRepo repository.TranscriptionRepository,
+	summaryRepo repository.SummaryRepository,
 ) *Dispatcher {
 	return &Dispatcher{
 		userService:       userService,
@@ -32,6 +37,8 @@ func NewDispatcher(
 		processingService: processingService,
 		chatService:       chatService,
 		workerPool:        workerPool,
+		transcriptionRepo: transcriptionRepo,
+		summaryRepo:       summaryRepo,
 	}
 }
 
@@ -103,6 +110,40 @@ func (d *Dispatcher) HandleChat(ctx context.Context, userID string, meetingID *s
 		return "", fmt.Errorf("failed to chat: %w", err)
 	}
 	return answer, nil
+}
+
+// MeetingFullResponse — полный ответ о встрече с транскрипцией и выжимкой.
+type MeetingFullResponse struct {
+	Meeting       *domain.Meeting       `json:"meeting"`
+	Transcription *domain.Transcription `json:"transcription,omitempty"`
+	Summary       *domain.Summary       `json:"summary,omitempty"`
+}
+
+// HandleGetFull возвращает полную информацию о встрече: встречу + транскрипцию + выжимку.
+func (d *Dispatcher) HandleGetFull(ctx context.Context, userID, meetingID string) (*MeetingFullResponse, error) {
+	// Получаем встречу с проверкой прав
+	meeting, err := d.meetingService.GetMeeting(ctx, userID, meetingID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get meeting: %w", err)
+	}
+
+	resp := &MeetingFullResponse{
+		Meeting: meeting,
+	}
+
+	// Получаем транскрипцию (если есть)
+	transcription, tErr := d.transcriptionRepo.GetByMeetingID(ctx, meetingID)
+	if tErr == nil {
+		resp.Transcription = transcription
+	}
+
+	// Получаем выжимку (если есть)
+	summary, sErr := d.summaryRepo.GetByMeetingID(ctx, meetingID)
+	if sErr == nil {
+		resp.Summary = summary
+	}
+
+	return resp, nil
 }
 
 // HandleRetry перезапускает обработку встречи.

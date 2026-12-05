@@ -328,3 +328,22 @@ func (c *Client) handleResponse(resp *http.Response, result any) error {
 
 	return nil
 }
+
+// MeetingFullResponse — полный ответ о встрече с транскрипцией и выжимкой.
+type MeetingFullResponse struct {
+	Meeting       *domain.Meeting       `json:"meeting"`
+	Transcription *domain.Transcription `json:"transcription"`
+	Summary       *domain.Summary       `json:"summary"`
+}
+
+// GetFull возвращает полную информацию о встрече: встречу + транскрипцию + выжимку.
+func (c *Client) GetFull(ctx context.Context, userID, meetingID string) (*MeetingFullResponse, error) {
+	url := fmt.Sprintf("/api/meetings/%s/transcription?user_id=%s", meetingID, userID)
+
+	var resp MeetingFullResponse
+	if err := c.get(ctx, url, &resp); err != nil {
+		return nil, err
+	}
+
+	return &resp, nil
+}

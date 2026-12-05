@@ -15,7 +15,8 @@ type Config struct {
 	LLM      LLMConfig      `mapstructure:"llm"`
 	Worker   WorkerConfig   `mapstructure:"worker"`
 	Logger   LoggerConfig   `mapstructure:"logger"`
-	Uploads  UploadsConfig  `mapstructure:"uploads"` // ← Добавить
+	Uploads  UploadsConfig  `mapstructure:"uploads"`
+	Telegram TelegramConfig `mapstructure:"telegram"`
 }
 
 // ServerConfig — конфигурация сервера
@@ -28,6 +29,11 @@ type ServerConfig struct {
 type UploadsConfig struct {
 	Path      string `mapstructure:"path"`
 	MaxSizeMB int    `mapstructure:"max_size_mb"`
+}
+
+// TelegramConfig — конфигурация Telegram-бота.
+type TelegramConfig struct {
+	Token string `mapstructure:"token"`
 }
 
 // DatabaseConfig — конфигурация базы данных

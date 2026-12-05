@@ -59,6 +59,13 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
+// TranscriptionResponse — ответ с транскрипцией.
+type TranscriptionResponse struct {
+	Meeting       *domain.Meeting       `json:"meeting"`
+	Transcription *domain.Transcription `json:"transcription"`
+	Summary       *domain.Summary       `json:"summary"`
+}
+
 // --- Хендлеры ---
 
 // HandleHealth — проверка работоспособности.
@@ -213,6 +220,34 @@ func (h *Handlers) HandleGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, meeting)
+}
+
+// HandleGetTranscription — получение транскрипции встречи.
+func (h *Handlers) HandleGetTranscription(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+	userID := r.URL.Query().Get("user_id")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	result, getErr := h.dispatcher.HandleGetFull(r.Context(), userID, meetingID)
+	if getErr != nil {
+		if errors.Is(getErr, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, getErr.Error())
+			return
+		}
+		if errors.Is(getErr, domain.ErrNotFound) {
+			respondError(w, http.StatusNotFound, getErr.Error())
+			return
+		}
+		h.logger.Error("handle get transcription failed", zap.Error(getErr))
+		respondError(w, http.StatusInternalServerError, getErr.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, result)
 }
 
 // HandleStatus — статус обработки.
