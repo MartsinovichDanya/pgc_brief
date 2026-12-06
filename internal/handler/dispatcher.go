@@ -119,6 +119,24 @@ type MeetingFullResponse struct {
 	Summary       *domain.Summary       `json:"summary,omitempty"`
 }
 
+// GetTranscription возвращает транскрипцию по ID встречи.
+func (d *Dispatcher) GetTranscription(ctx context.Context, meetingID string) (*domain.Transcription, error) {
+	transcription, err := d.transcriptionRepo.GetByMeetingID(ctx, meetingID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get transcription: %w", err)
+	}
+	return transcription, nil
+}
+
+// GetSummary возвращает выжимку по ID встречи.
+func (d *Dispatcher) GetSummary(ctx context.Context, meetingID string) (*domain.Summary, error) {
+	summary, err := d.summaryRepo.GetByMeetingID(ctx, meetingID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get summary: %w", err)
+	}
+	return summary, nil
+}
+
 // HandleGetFull возвращает полную информацию о встрече: встречу + транскрипцию + выжимку.
 func (d *Dispatcher) HandleGetFull(ctx context.Context, userID, meetingID string) (*MeetingFullResponse, error) {
 	// Получаем встречу с проверкой прав

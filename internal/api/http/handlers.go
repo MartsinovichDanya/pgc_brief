@@ -3,10 +3,12 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -57,6 +59,12 @@ type ChatRequest struct {
 // ErrorResponse — структура ошибки.
 type ErrorResponse struct {
 	Error string `json:"error"`
+}
+
+// ExportRequest — запрос на экспорт.
+type ExportRequest struct {
+	UserID     string `json:"user_id"`
+	OutputPath string `json:"output_path"`
 }
 
 // TranscriptionResponse — ответ с транскрипцией.
@@ -366,6 +374,78 @@ func (h *Handlers) HandleRetry(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, task)
+}
+
+// HandleExport экспортирует транскрипцию встречи и возвращает файл.
+func (h *Handlers) HandleExport(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+	userID := r.URL.Query().Get("user_id")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	// Получаем встречу с проверкой прав
+	meeting, err := h.dispatcher.HandleGet(r.Context(), userID, meetingID)
+	if err != nil {
+		if errors.Is(err, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			respondError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		h.logger.Error("failed to get meeting for export", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Получаем транскрипцию
+	transcription, tErr := h.dispatcher.GetTranscription(r.Context(), meetingID)
+	if tErr != nil {
+		h.logger.Error("failed to get transcription for export", zap.Error(tErr))
+		respondError(w, http.StatusInternalServerError, "failed to get transcription")
+		return
+	}
+
+	// Получаем выжимку (опционально)
+	summary, _ := h.dispatcher.GetSummary(r.Context(), meetingID)
+
+	// Формируем содержимое файла
+	var content strings.Builder
+	content.WriteString("=== ТРАНСКРИПЦИЯ ВСТРЕЧИ ===\n")
+	content.WriteString(fmt.Sprintf("Meeting ID: %s\n", meeting.ID))
+	content.WriteString(fmt.Sprintf("File: %s\n", meeting.FileName))
+	content.WriteString(fmt.Sprintf("Date: %s\n\n", meeting.CreatedAt.Format("2006-01-02 15:04:05")))
+	content.WriteString(transcription.Text)
+	content.WriteString("\n\n")
+
+	if summary != nil {
+		content.WriteString("=== КРАТКАЯ ВЫЖИМКА ===\n\n")
+		content.WriteString(summary.Text)
+		content.WriteString("\n")
+	}
+
+	// Формируем имя файла
+	fileName := fmt.Sprintf("meeting_%s.txt", meetingID[:8])
+
+	// Устанавливаем заголовки для скачивания файла
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileName))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(content.String())))
+
+	// Отправляем файл
+	if _, writeErr := w.Write([]byte(content.String())); writeErr != nil {
+		h.logger.Error("failed to write file to response", zap.Error(writeErr))
+		return
+	}
+
+	h.logger.Info("transcription exported",
+		zap.String("meeting_id", meetingID),
+		zap.String("user_id", userID),
+	)
 }
 
 // HandleDelete — удаление встречи.

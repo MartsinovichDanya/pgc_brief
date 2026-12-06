@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -49,6 +50,12 @@ type ChatRequest struct {
 // ErrorResponse — структура ошибки.
 type ErrorResponse struct {
 	Error string `json:"error"`
+}
+
+// ExportRequest — запрос на экспорт.
+type ExportRequest struct {
+	UserID     string `json:"user_id"`
+	OutputPath string `json:"output_path"`
 }
 
 // LoadResponse — ответ на загрузку файла.
@@ -96,7 +103,6 @@ func (c *Client) Start(ctx context.Context, userID, source string) (*domain.User
 	return &user, nil
 }
 
-// Load загружает файл для обработки.
 // Load загружает файл для обработки.
 func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Meeting, *domain.ProcessingTask, error) {
 	// Открываем файл
@@ -149,6 +155,50 @@ func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Mee
 	}
 
 	return loadResp.Meeting, loadResp.Task, nil
+}
+
+// Export экспортирует транскрипцию и возвращает содержимое файла.
+func (c *Client) Export(ctx context.Context, userID, meetingID string) (content []byte, fileName string, err error) {
+	url := fmt.Sprintf("/api/meetings/%s/export?user_id=%s", meetingID, userID)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+url, http.NoBody)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to create request: %w", err)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		var errResp ErrorResponse
+		if jsonErr := json.Unmarshal(body, &errResp); jsonErr == nil {
+			return nil, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, errResp.Error)
+		}
+		return nil, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+	}
+
+	// Получаем имя файла из заголовка
+	contentDisposition := resp.Header.Get("Content-Disposition")
+	fileName = "export.txt"
+	if contentDisposition != "" {
+		// Парсим filename="..."
+		parts := strings.Split(contentDisposition, "filename=")
+		if len(parts) > 1 {
+			fileName = strings.Trim(parts[1], `"`)
+		}
+	}
+
+	// Читаем содержимое файла
+	fileContent, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read file content: %w", err)
+	}
+
+	return fileContent, fileName, nil
 }
 
 // List возвращает список встреч.

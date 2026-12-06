@@ -159,7 +159,7 @@ func (r *MeetingRepo) DeleteByUserID(ctx context.Context, id, userID string) err
 	return nil
 }
 
-// Search выполняет поиск встреч по ключевому слову для конкретного пользователя.
+// Search выполняет полнотекстовый поиск встреч по ключевому слову.
 func (r *MeetingRepo) Search(ctx context.Context, userID, query string) ([]domain.Meeting, error) {
 	searchQuery := `
 		SELECT DISTINCT m.id, m.user_id, m.file_name, m.status, m.created_at, m.updated_at
@@ -168,16 +168,15 @@ func (r *MeetingRepo) Search(ctx context.Context, userID, query string) ([]domai
 		LEFT JOIN summaries s ON s.meeting_id = m.id
 		WHERE m.user_id = $1
 		  AND (
-			  m.file_name ILIKE $2
-			  OR t.text ILIKE $2
-			  OR s.text ILIKE $2
+			  to_tsvector('russian', COALESCE(m.file_name, '')) @@ plainto_tsquery('russian', $2)
+			  OR t.text_tsv @@ plainto_tsquery('russian', $2)
+			  OR s.text_tsv @@ plainto_tsquery('russian', $2)
 		  )
 		ORDER BY m.created_at DESC
 	`
-	searchPattern := "%" + query + "%"
 
 	var meetings []domain.Meeting
-	if err := r.db.SelectContext(ctx, &meetings, searchQuery, userID, searchPattern); err != nil {
+	if err := r.db.SelectContext(ctx, &meetings, searchQuery, userID, query); err != nil {
 		return nil, fmt.Errorf("failed to search meetings: %w", err)
 	}
 

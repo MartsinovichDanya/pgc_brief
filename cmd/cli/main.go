@@ -45,6 +45,7 @@ func main() {
 	rootCmd.AddCommand(chatCmd())
 	rootCmd.AddCommand(retryCmd())
 	rootCmd.AddCommand(deleteCmd())
+	rootCmd.AddCommand(exportCmd())
 
 	// Выполнение
 	if err := rootCmd.Execute(); err != nil {
@@ -159,6 +160,46 @@ func listCmd() *cobra.Command {
 					m.FileName,
 				)
 			}
+			return nil
+		},
+	}
+}
+
+// exportCmd создаёт команду export.
+func exportCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "export <meeting_id> [output_path]",
+		Short: "Экспорт транскрипции в файл",
+		Long:  "Экспорт транскрипции встречи в текстовый файл. Если output_path не указан, файл сохраняется в текущей директории.",
+		Args:  cobra.RangeArgs(1, 2),
+		//nolint:revive // cmd parameter is required by Cobra API
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if userID == "" {
+				return fmt.Errorf("flag --user-id is required")
+			}
+
+			meetingID := args[0]
+			ctx := context.Background()
+
+			// Получаем файл с сервера
+			fileContent, fileName, err := httpClient.Export(ctx, userID, meetingID)
+			if err != nil {
+				return err
+			}
+
+			// Определяем путь для сохранения
+			outputPath := fileName
+			if len(args) > 1 {
+				outputPath = args[1]
+			}
+
+			// Сохраняем файл локально
+			if writeErr := os.WriteFile(outputPath, fileContent, 0o600); writeErr != nil {
+				return fmt.Errorf("failed to save file: %w", writeErr)
+			}
+
+			fmt.Printf("✅ Транскрипция экспортирована в %s\n", outputPath)
+			fmt.Printf("   Размер: %d байт\n", len(fileContent))
 			return nil
 		},
 	}
