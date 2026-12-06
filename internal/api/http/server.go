@@ -11,6 +11,8 @@ import (
 	httpSwagger "github.com/swaggo/http-swagger"
 	"go.uber.org/zap"
 
+	// for swagger
+	_ "github.com/MartsinovichDanya/pgc_brief/docs"
 	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
 )
 
@@ -72,7 +74,7 @@ func (s *Server) registerRoutes(dispatcher *handler.Dispatcher, uploadsDir strin
 	h := NewHandlers(dispatcher, s.logger, uploadsDir)
 
 	// Swagger UI
-	s.router.Get("/swagger/*", httpSwagger.WrapHandler)
+	s.router.Get("/swagger/*", httpSwagger.Handler(httpSwagger.URL("/swagger/doc.json")))
 
 	s.router.Route("/api", func(r chi.Router) {
 		// Пользователи
