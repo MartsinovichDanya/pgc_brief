@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
+	httpSwagger "github.com/swaggo/http-swagger"
 	"go.uber.org/zap"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
@@ -70,6 +71,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) registerRoutes(dispatcher *handler.Dispatcher, uploadsDir string) {
 	h := NewHandlers(dispatcher, s.logger, uploadsDir)
 
+	// Swagger UI
+	s.router.Get("/swagger/*", httpSwagger.WrapHandler)
+
 	s.router.Route("/api", func(r chi.Router) {
 		// Пользователи
 		r.Post("/users/start", h.HandleStart)
@@ -79,10 +83,10 @@ func (s *Server) registerRoutes(dispatcher *handler.Dispatcher, uploadsDir strin
 		r.Get("/meetings", h.HandleList)
 		r.Get("/meetings/search", h.HandleSearch)
 		r.Get("/meetings/{id}", h.HandleGet)
-		r.Get("/meetings/{id}/transcription", h.HandleGetTranscription)
 		r.Get("/meetings/{id}/status", h.HandleStatus)
-		r.Post("/meetings/{id}/retry", h.HandleRetry)
+		r.Get("/meetings/{id}/transcription", h.HandleGetTranscription)
 		r.Get("/meetings/{id}/export", h.HandleExport)
+		r.Post("/meetings/{id}/retry", h.HandleRetry)
 		r.Delete("/meetings/{id}", h.HandleDelete)
 
 		// Чат

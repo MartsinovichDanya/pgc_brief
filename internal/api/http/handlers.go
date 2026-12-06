@@ -42,17 +42,10 @@ type StartRequest struct {
 	Source string `json:"source"`
 }
 
-// ListRequest — параметры списка встреч.
-type ListRequest struct {
-	UserID string `json:"user_id"`
-	Limit  int    `json:"limit"`
-	Offset int    `json:"offset"`
-}
-
 // ChatRequest — запрос к чату.
 type ChatRequest struct {
 	UserID    string  `json:"user_id"`
-	MeetingID *string `json:"meeting_id"` // nil — вопрос ко всем встречам
+	MeetingID *string `json:"meeting_id"`
 	Question  string  `json:"question"`
 }
 
@@ -61,10 +54,32 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
-// ExportRequest — запрос на экспорт.
-type ExportRequest struct {
-	UserID     string `json:"user_id"`
-	OutputPath string `json:"output_path"`
+// LoadResponse — ответ на загрузку файла.
+type LoadResponse struct {
+	Meeting *domain.Meeting        `json:"meeting"`
+	Task    *domain.ProcessingTask `json:"task"`
+}
+
+// ListResponse — ответ на список встреч.
+type ListResponse struct {
+	Meetings []domain.Meeting `json:"meetings"`
+	Total    int              `json:"total"`
+}
+
+// SearchResponse — ответ на поиск.
+type SearchResponse struct {
+	Meetings []domain.Meeting `json:"meetings"`
+	Count    int              `json:"count"`
+}
+
+// ChatResponse — ответ на вопрос к LLM.
+type ChatResponse struct {
+	Answer string `json:"answer"`
+}
+
+// DeleteResponse — ответ на удаление.
+type DeleteResponse struct {
+	Message string `json:"message"`
 }
 
 // TranscriptionResponse — ответ с транскрипцией.
@@ -76,14 +91,30 @@ type TranscriptionResponse struct {
 
 // --- Хендлеры ---
 
-// HandleHealth — проверка работоспособности.
-
+// HandleHealth godoc
+// @Summary      Проверка работоспособности
+// @Description  Возвращает статус "ok" если сервер работает
+// @Tags         system
+// @Produce      json
+// @Success      200 {object} map[string]string "status: ok"
+// @Router       /health [get]
+//
 //nolint:revive // r parameter is required by http.Handler interface
 func (h *Handlers) HandleHealth(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// HandleStart — регистрация пользователя.
+// HandleStart godoc
+// @Summary      Регистрация пользователя
+// @Description  Регистрирует нового пользователя или возвращает существующего
+// @Tags         users
+// @Accept       json
+// @Produce      json
+// @Param        request body StartRequest true "Данные пользователя"
+// @Success      200 {object} domain.User "Пользователь зарегистрирован"
+// @Failure      400 {object} ErrorResponse "Ошибка валидации"
+// @Failure      500 {object} ErrorResponse "Внутренняя ошибка"
+// @Router       /users/start [post]
 func (h *Handlers) HandleStart(w http.ResponseWriter, r *http.Request) {
 	var req StartRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -110,9 +141,19 @@ func (h *Handlers) HandleStart(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, user)
 }
 
-// HandleLoad — загрузка файла для обработки.
+// HandleLoad godoc
+// @Summary      Загрузка файла для обработки
+// @Description  Загружает аудиофайл или текстовый файл для транскрибации и анализа
+// @Tags         meetings
+// @Accept       multipart/form-data
+// @Produce      json
+// @Param        user_id formData string true "ID пользователя"
+// @Param        file formData file true "Аудиофайл для обработки"
+// @Success      201 {object} LoadResponse "Файл загружен, задача создана"
+// @Failure      400 {object} ErrorResponse "Ошибка валидации"
+// @Failure      500 {object} ErrorResponse "Внутренняя ошибка"
+// @Router       /meetings/load [post]
 func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
-	// Ограничение размера файла (100 MB)
 	r.Body = http.MaxBytesReader(w, r.Body, 100<<20)
 
 	if parseErr := r.ParseMultipartForm(100 << 20); parseErr != nil {
@@ -133,19 +174,16 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	// Создаём директорию для загрузок, если её нет
 	if mkdirErr := os.MkdirAll(h.uploadsDir, 0o755); mkdirErr != nil {
 		h.logger.Error("failed to create uploads directory", zap.Error(mkdirErr))
 		respondError(w, http.StatusInternalServerError, "failed to create uploads directory")
 		return
 	}
 
-	// Генерируем уникальное имя файла
 	ext := filepath.Ext(header.Filename)
 	uniqueName := uuid.New().String() + ext
 	filePath := filepath.Join(h.uploadsDir, uniqueName)
 
-	// Сохраняем файл на диск
 	dst, createErr := os.Create(filePath)
 	if createErr != nil {
 		h.logger.Error("failed to create file", zap.Error(createErr))
@@ -167,7 +205,6 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 		zap.Int64("size", header.Size),
 	)
 
-	// Создаём встречу и задачу
 	meeting, task, loadErr := h.dispatcher.HandleLoad(r.Context(), userID, filePath)
 	if loadErr != nil {
 		h.logger.Error("handle load failed", zap.Error(loadErr))
@@ -181,7 +218,16 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// HandleList — список встреч.
+// HandleList godoc
+// @Summary      Список встреч пользователя
+// @Description  Возвращает список всех встреч пользователя с пагинацией
+// @Tags         meetings
+// @Produce      json
+// @Param        user_id query string true "ID пользователя"
+// @Success      200 {object} ListResponse "Список встреч"
+// @Failure      400 {object} ErrorResponse "user_id не указан"
+// @Failure      500 {object} ErrorResponse "Внутренняя ошибка"
+// @Router       /meetings [get]
 func (h *Handlers) HandleList(w http.ResponseWriter, r *http.Request) {
 	userID := r.URL.Query().Get("user_id")
 	if userID == "" {
@@ -196,13 +242,24 @@ func (h *Handlers) HandleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]any{
+	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"meetings": meetings,
 		"total":    total,
 	})
 }
 
-// HandleGet — получить встречу.
+// HandleGet godoc
+// @Summary      Получение информации о встрече
+// @Description  Возвращает метаинформацию о встрече
+// @Tags         meetings
+// @Produce      json
+// @Param        id path string true "ID встречи"
+// @Param        user_id query string true "ID пользователя"
+// @Success      200 {object} domain.Meeting "Информация о встрече"
+// @Failure      400 {object} ErrorResponse "user_id не указан"
+// @Failure      403 {object} ErrorResponse "Доступ запрещён"
+// @Failure      404 {object} ErrorResponse "Встреча не найдена"
+// @Router       /meetings/{id} [get]
 func (h *Handlers) HandleGet(w http.ResponseWriter, r *http.Request) {
 	meetingID := chi.URLParam(r, "id")
 	userID := r.URL.Query().Get("user_id")
@@ -230,35 +287,18 @@ func (h *Handlers) HandleGet(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, meeting)
 }
 
-// HandleGetTranscription — получение транскрипции встречи.
-func (h *Handlers) HandleGetTranscription(w http.ResponseWriter, r *http.Request) {
-	meetingID := chi.URLParam(r, "id")
-	userID := r.URL.Query().Get("user_id")
-
-	if userID == "" {
-		respondError(w, http.StatusBadRequest, "user_id is required")
-		return
-	}
-
-	result, getErr := h.dispatcher.HandleGetFull(r.Context(), userID, meetingID)
-	if getErr != nil {
-		if errors.Is(getErr, domain.ErrAccessDenied) {
-			respondError(w, http.StatusForbidden, getErr.Error())
-			return
-		}
-		if errors.Is(getErr, domain.ErrNotFound) {
-			respondError(w, http.StatusNotFound, getErr.Error())
-			return
-		}
-		h.logger.Error("handle get transcription failed", zap.Error(getErr))
-		respondError(w, http.StatusInternalServerError, getErr.Error())
-		return
-	}
-
-	respondJSON(w, http.StatusOK, result)
-}
-
-// HandleStatus — статус обработки.
+// HandleStatus godoc
+// @Summary      Получение статуса обработки встречи
+// @Description  Возвращает текущий статус задачи обработки
+// @Tags         meetings
+// @Produce      json
+// @Param        id path string true "ID встречи"
+// @Param        user_id query string true "ID пользователя"
+// @Success      200 {object} domain.ProcessingTask "Статус задачи"
+// @Failure      400 {object} ErrorResponse "user_id не указан"
+// @Failure      403 {object} ErrorResponse "Доступ запрещён"
+// @Failure      404 {object} ErrorResponse "Задача не найдена"
+// @Router       /meetings/{id}/status [get]
 func (h *Handlers) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	meetingID := chi.URLParam(r, "id")
 	userID := r.URL.Query().Get("user_id")
@@ -286,7 +326,132 @@ func (h *Handlers) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, task)
 }
 
-// HandleSearch — поиск встреч.
+// HandleGetTranscription godoc
+// @Summary      Получение транскрипции и выжимки
+// @Description  Возвращает полную информацию: встречу, транскрипцию и краткую выжимку
+// @Tags         meetings
+// @Produce      json
+// @Param        id path string true "ID встречи"
+// @Param        user_id query string true "ID пользователя"
+// @Success      200 {object} TranscriptionResponse "Транскрипция и выжимка"
+// @Failure      400 {object} ErrorResponse "user_id не указан"
+// @Failure      403 {object} ErrorResponse "Доступ запрещён"
+// @Failure      404 {object} ErrorResponse "Встреча не найдена"
+// @Router       /meetings/{id}/transcription [get]
+func (h *Handlers) HandleGetTranscription(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+	userID := r.URL.Query().Get("user_id")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	result, getErr := h.dispatcher.HandleGetFull(r.Context(), userID, meetingID)
+	if getErr != nil {
+		if errors.Is(getErr, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, getErr.Error())
+			return
+		}
+		if errors.Is(getErr, domain.ErrNotFound) {
+			respondError(w, http.StatusNotFound, getErr.Error())
+			return
+		}
+		h.logger.Error("handle get transcription failed", zap.Error(getErr))
+		respondError(w, http.StatusInternalServerError, getErr.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, result)
+}
+
+// HandleExport godoc
+// @Summary      Экспорт транскрипции в файл
+// @Description  Экспортирует транскрипцию и выжимку встречи в текстовый файл
+// @Tags         meetings
+// @Produce      text/plain
+// @Param        id path string true "ID встречи"
+// @Param        user_id query string true "ID пользователя"
+// @Success      200 {file} binary "Файл с транскрипцией"
+// @Failure      400 {object} ErrorResponse "user_id не указан"
+// @Failure      403 {object} ErrorResponse "Доступ запрещён"
+// @Failure      404 {object} ErrorResponse "Встреча не найдена"
+// @Router       /meetings/{id}/export [get]
+func (h *Handlers) HandleExport(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+	userID := r.URL.Query().Get("user_id")
+
+	if userID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	meeting, err := h.dispatcher.HandleGet(r.Context(), userID, meetingID)
+	if err != nil {
+		if errors.Is(err, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			respondError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		h.logger.Error("failed to get meeting for export", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	transcription, tErr := h.dispatcher.GetTranscription(r.Context(), meetingID)
+	if tErr != nil {
+		h.logger.Error("failed to get transcription for export", zap.Error(tErr))
+		respondError(w, http.StatusInternalServerError, "failed to get transcription")
+		return
+	}
+
+	summary, _ := h.dispatcher.GetSummary(r.Context(), meetingID)
+
+	var content strings.Builder
+	content.WriteString("=== ТРАНСКРИПЦИЯ ВСТРЕЧИ ===\n")
+	content.WriteString(fmt.Sprintf("Meeting ID: %s\n", meeting.ID))
+	content.WriteString(fmt.Sprintf("File: %s\n", meeting.FileName))
+	content.WriteString(fmt.Sprintf("Date: %s\n\n", meeting.CreatedAt.Format("2006-01-02 15:04:05")))
+	content.WriteString(transcription.Text)
+	content.WriteString("\n\n")
+
+	if summary != nil {
+		content.WriteString("=== КРАТКАЯ ВЫЖИМКА ===\n\n")
+		content.WriteString(summary.Text)
+		content.WriteString("\n")
+	}
+
+	fileName := fmt.Sprintf("meeting_%s.txt", meetingID[:8])
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileName))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(content.String())))
+
+	if _, writeErr := w.Write([]byte(content.String())); writeErr != nil {
+		h.logger.Error("failed to write file to response", zap.Error(writeErr))
+		return
+	}
+
+	h.logger.Info("transcription exported",
+		zap.String("meeting_id", meetingID),
+		zap.String("user_id", userID),
+	)
+}
+
+// HandleSearch godoc
+// @Summary      Поиск встреч по ключевому слову
+// @Description  Выполняет полнотекстовый поиск по транскрипциям и выжимкам
+// @Tags         meetings
+// @Produce      json
+// @Param        user_id query string true "ID пользователя"
+// @Param        query query string true "Ключевое слово для поиска"
+// @Success      200 {object} SearchResponse "Результаты поиска"
+// @Failure      400 {object} ErrorResponse "Параметры не указаны"
+// @Failure      500 {object} ErrorResponse "Внутренняя ошибка"
+// @Router       /meetings/search [get]
 func (h *Handlers) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	userID := r.URL.Query().Get("user_id")
 	query := r.URL.Query().Get("query")
@@ -308,13 +473,24 @@ func (h *Handlers) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]any{
+	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"meetings": meetings,
 		"count":    len(meetings),
 	})
 }
 
-// HandleChat — вопрос к LLM.
+// HandleChat godoc
+// @Summary      Вопрос к LLM
+// @Description  Задаёт вопрос LLM по материалам встреч (конкретной или всех)
+// @Tags         chat
+// @Accept       json
+// @Produce      json
+// @Param        request body ChatRequest true "Вопрос и контекст"
+// @Success      200 {object} ChatResponse "Ответ от LLM"
+// @Failure      400 {object} ErrorResponse "Ошибка валидации"
+// @Failure      403 {object} ErrorResponse "Доступ запрещён"
+// @Failure      500 {object} ErrorResponse "Внутренняя ошибка"
+// @Router       /chat [post]
 func (h *Handlers) HandleChat(w http.ResponseWriter, r *http.Request) {
 	var req ChatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -348,7 +524,18 @@ func (h *Handlers) HandleChat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// HandleRetry — повторная обработка.
+// HandleRetry godoc
+// @Summary      Повторная обработка встречи
+// @Description  Перезапускает обработку встречи, завершившейся с ошибкой
+// @Tags         meetings
+// @Produce      json
+// @Param        id path string true "ID встречи"
+// @Param        user_id query string true "ID пользователя"
+// @Success      200 {object} domain.ProcessingTask "Задача перезапущена"
+// @Failure      400 {object} ErrorResponse "Нельзя повторить (статус не failed)"
+// @Failure      403 {object} ErrorResponse "Доступ запрещён"
+// @Failure      500 {object} ErrorResponse "Внутренняя ошибка"
+// @Router       /meetings/{id}/retry [post]
 func (h *Handlers) HandleRetry(w http.ResponseWriter, r *http.Request) {
 	meetingID := chi.URLParam(r, "id")
 	userID := r.URL.Query().Get("user_id")
@@ -376,79 +563,18 @@ func (h *Handlers) HandleRetry(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, task)
 }
 
-// HandleExport экспортирует транскрипцию встречи и возвращает файл.
-func (h *Handlers) HandleExport(w http.ResponseWriter, r *http.Request) {
-	meetingID := chi.URLParam(r, "id")
-	userID := r.URL.Query().Get("user_id")
-
-	if userID == "" {
-		respondError(w, http.StatusBadRequest, "user_id is required")
-		return
-	}
-
-	// Получаем встречу с проверкой прав
-	meeting, err := h.dispatcher.HandleGet(r.Context(), userID, meetingID)
-	if err != nil {
-		if errors.Is(err, domain.ErrAccessDenied) {
-			respondError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		if errors.Is(err, domain.ErrNotFound) {
-			respondError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		h.logger.Error("failed to get meeting for export", zap.Error(err))
-		respondError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// Получаем транскрипцию
-	transcription, tErr := h.dispatcher.GetTranscription(r.Context(), meetingID)
-	if tErr != nil {
-		h.logger.Error("failed to get transcription for export", zap.Error(tErr))
-		respondError(w, http.StatusInternalServerError, "failed to get transcription")
-		return
-	}
-
-	// Получаем выжимку (опционально)
-	summary, _ := h.dispatcher.GetSummary(r.Context(), meetingID)
-
-	// Формируем содержимое файла
-	var content strings.Builder
-	content.WriteString("=== ТРАНСКРИПЦИЯ ВСТРЕЧИ ===\n")
-	content.WriteString(fmt.Sprintf("Meeting ID: %s\n", meeting.ID))
-	content.WriteString(fmt.Sprintf("File: %s\n", meeting.FileName))
-	content.WriteString(fmt.Sprintf("Date: %s\n\n", meeting.CreatedAt.Format("2006-01-02 15:04:05")))
-	content.WriteString(transcription.Text)
-	content.WriteString("\n\n")
-
-	if summary != nil {
-		content.WriteString("=== КРАТКАЯ ВЫЖИМКА ===\n\n")
-		content.WriteString(summary.Text)
-		content.WriteString("\n")
-	}
-
-	// Формируем имя файла
-	fileName := fmt.Sprintf("meeting_%s.txt", meetingID[:8])
-
-	// Устанавливаем заголовки для скачивания файла
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileName))
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(content.String())))
-
-	// Отправляем файл
-	if _, writeErr := w.Write([]byte(content.String())); writeErr != nil {
-		h.logger.Error("failed to write file to response", zap.Error(writeErr))
-		return
-	}
-
-	h.logger.Info("transcription exported",
-		zap.String("meeting_id", meetingID),
-		zap.String("user_id", userID),
-	)
-}
-
-// HandleDelete — удаление встречи.
+// HandleDelete godoc
+// @Summary      Удаление встречи
+// @Description  Удаляет встречу и все связанные данные (каскадно)
+// @Tags         meetings
+// @Produce      json
+// @Param        id path string true "ID встречи"
+// @Param        user_id query string true "ID пользователя"
+// @Success      200 {object} DeleteResponse "Встреча удалена"
+// @Failure      400 {object} ErrorResponse "user_id не указан"
+// @Failure      403 {object} ErrorResponse "Доступ запрещён"
+// @Failure      404 {object} ErrorResponse "Встреча не найдена"
+// @Router       /meetings/{id} [delete]
 func (h *Handlers) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	meetingID := chi.URLParam(r, "id")
 	userID := r.URL.Query().Get("user_id")
@@ -480,7 +606,7 @@ func (h *Handlers) HandleDelete(w http.ResponseWriter, r *http.Request) {
 // --- Утилиты ---
 
 // respondJSON отправляет JSON ответ.
-func respondJSON(w http.ResponseWriter, status int, data any) {
+func respondJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(data); err != nil {

@@ -1,3 +1,9 @@
+// @title           PGC Brief API
+// @version         1.0
+// @description     API для умного помощника конспектирования встреч
+// @host            localhost:8080
+// @BasePath        /api
+// @query.collection.format multi
 package main
 
 import (
