@@ -8,7 +8,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/repository"
-	"github.com/MartsinovichDanya/pgc_brief/internal/service"
 )
 
 // TaskItem представляет задачу для обработки.
@@ -16,11 +15,16 @@ type TaskItem struct {
 	TaskID string
 }
 
+// ProcessingServiceInterface описывает интерфейс для обработки задач.
+type ProcessingServiceInterface interface {
+	ProcessMeeting(ctx context.Context, taskID string) error
+}
+
 // Pool управляет пулом воркеров для асинхронной обработки задач.
 type Pool struct {
 	taskQueue         chan TaskItem
 	workers           int
-	processingService *service.ProcessingService
+	processingService ProcessingServiceInterface
 	taskRepo          repository.TaskRepository
 	logger            *zap.Logger
 	wg                sync.WaitGroup
@@ -32,7 +36,7 @@ type Pool struct {
 func NewPool(
 	workers int,
 	queueSize int,
-	processingService *service.ProcessingService,
+	processingService ProcessingServiceInterface,
 	taskRepo repository.TaskRepository,
 	logger *zap.Logger,
 ) *Pool {
