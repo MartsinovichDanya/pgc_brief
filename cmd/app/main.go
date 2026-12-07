@@ -20,7 +20,12 @@ import (
 
 func main() {
 	// Загрузка конфигурации
-	cfg, err := config.Load("configs/config.yaml")
+	configPath := "configs/config.yaml"
+	if envPath, ok := os.LookupEnv("CONFIG_PATH"); ok {
+		configPath = envPath
+	}
+	cfg, err := config.Load(configPath)
+
 	if err != nil {
 		panic("failed to load config: " + err.Error())
 	}

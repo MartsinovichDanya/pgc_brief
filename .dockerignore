@@ -20,7 +20,7 @@ coverage.html
 uploads/
 
 # Docker
-Dockerfile
+Dockerfile_app
 docker-compose.yml
 .dockerignore
 
