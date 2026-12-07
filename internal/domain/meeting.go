@@ -6,6 +6,7 @@ import "time"
 type Meeting struct {
 	ID        string    `db:"id"`
 	UserID    string    `db:"user_id"`
+	Title     string    `db:"title"`
 	FileName  string    `db:"file_name"`
 	Status    string    `db:"status"`
 	CreatedAt time.Time `db:"created_at"`

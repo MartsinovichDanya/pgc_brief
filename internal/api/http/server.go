@@ -90,6 +90,7 @@ func (s *Server) registerRoutes(dispatcher *handler.Dispatcher, uploadsDir strin
 		r.Get("/meetings/{id}/export", h.HandleExport)
 		r.Post("/meetings/{id}/retry", h.HandleRetry)
 		r.Delete("/meetings/{id}", h.HandleDelete)
+		r.Patch("/meetings/{id}", h.HandleRename)
 
 		// Чат
 		r.Post("/chat", h.HandleChat)

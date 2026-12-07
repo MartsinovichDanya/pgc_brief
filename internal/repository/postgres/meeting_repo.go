@@ -24,11 +24,11 @@ func NewMeetingRepo(db *sqlx.DB) *MeetingRepo {
 // Create создаёт новую встречу.
 func (r *MeetingRepo) Create(ctx context.Context, meeting *domain.Meeting) error {
 	query := `
-		INSERT INTO meetings (id, user_id, file_name, status, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO meetings (id, user_id, title, file_name, status, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`
 	_, err := r.db.ExecContext(ctx, query,
-		meeting.ID, meeting.UserID, meeting.FileName,
+		meeting.ID, meeting.UserID, meeting.Title, meeting.FileName,
 		meeting.Status, meeting.CreatedAt, meeting.UpdatedAt,
 	)
 	if err != nil {
@@ -40,7 +40,7 @@ func (r *MeetingRepo) Create(ctx context.Context, meeting *domain.Meeting) error
 // GetByID находит встречу по ID.
 func (r *MeetingRepo) GetByID(ctx context.Context, id string) (*domain.Meeting, error) {
 	query := `
-		SELECT id, user_id, file_name, status, created_at, updated_at
+		SELECT id, user_id, title, file_name, status, created_at, updated_at
 		FROM meetings
 		WHERE id = $1
 	`
@@ -58,7 +58,7 @@ func (r *MeetingRepo) GetByID(ctx context.Context, id string) (*domain.Meeting, 
 // GetByIDAndUserID находит встречу по ID с проверкой владельца.
 func (r *MeetingRepo) GetByIDAndUserID(ctx context.Context, id, userID string) (*domain.Meeting, error) {
 	query := `
-		SELECT id, user_id, file_name, status, created_at, updated_at
+		SELECT id, user_id, title, file_name, status, created_at, updated_at
 		FROM meetings
 		WHERE id = $1 AND user_id = $2
 	`
@@ -75,16 +75,14 @@ func (r *MeetingRepo) GetByIDAndUserID(ctx context.Context, id, userID string) (
 
 // ListByUserID возвращает список встреч пользователя с пагинацией.
 func (r *MeetingRepo) ListByUserID(ctx context.Context, userID string, limit, offset int) ([]domain.Meeting, int, error) {
-	// Получаем общее количество
 	countQuery := `SELECT COUNT(*) FROM meetings WHERE user_id = $1`
 	var total int
 	if err := r.db.GetContext(ctx, &total, countQuery, userID); err != nil {
 		return nil, 0, fmt.Errorf("failed to count meetings: %w", err)
 	}
 
-	// Получаем список с пагинацией
 	listQuery := `
-		SELECT id, user_id, file_name, status, created_at, updated_at
+		SELECT id, user_id, title, file_name, status, created_at, updated_at
 		FROM meetings
 		WHERE user_id = $1
 		ORDER BY created_at DESC
@@ -96,6 +94,54 @@ func (r *MeetingRepo) ListByUserID(ctx context.Context, userID string, limit, of
 	}
 
 	return meetings, total, nil
+}
+
+// UpdateTitle обновляет название встречи с проверкой владельца.
+func (r *MeetingRepo) UpdateTitle(ctx context.Context, id, userID, title string) error {
+	query := `
+		UPDATE meetings
+		SET title = $1, updated_at = NOW()
+		WHERE id = $2 AND user_id = $3
+	`
+	result, err := r.db.ExecContext(ctx, query, title, id, userID)
+	if err != nil {
+		return fmt.Errorf("failed to update meeting title: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to get rows affected: %w", err)
+	}
+	if rows == 0 {
+		return domain.ErrNotFound
+	}
+
+	return nil
+}
+
+// Search выполняет поиск встреч по названию, файлу, транскрипции и выжимке.
+func (r *MeetingRepo) Search(ctx context.Context, userID, query string) ([]domain.Meeting, error) {
+	searchQuery := `
+		SELECT DISTINCT m.id, m.user_id, m.title, m.file_name, m.status, m.created_at, m.updated_at
+		FROM meetings m
+		LEFT JOIN transcriptions t ON t.meeting_id = m.id
+		LEFT JOIN summaries s ON s.meeting_id = m.id
+		WHERE m.user_id = $1
+		  AND (
+			  m.title ILIKE '%' || $2 || '%'
+			  OR to_tsvector('russian', COALESCE(m.title, '') || ' ' || COALESCE(m.file_name, '')) @@ plainto_tsquery('russian', $2)
+			  OR t.text_tsv @@ plainto_tsquery('russian', $2)
+			  OR s.text_tsv @@ plainto_tsquery('russian', $2)
+		  )
+		ORDER BY m.created_at DESC
+	`
+
+	var meetings []domain.Meeting
+	if err := r.db.SelectContext(ctx, &meetings, searchQuery, userID, query); err != nil {
+		return nil, fmt.Errorf("failed to search meetings: %w", err)
+	}
+
+	return meetings, nil
 }
 
 // UpdateStatus обновляет статус встречи.
@@ -157,28 +203,4 @@ func (r *MeetingRepo) DeleteByUserID(ctx context.Context, id, userID string) err
 	}
 
 	return nil
-}
-
-// Search выполняет полнотекстовый поиск встреч по ключевому слову.
-func (r *MeetingRepo) Search(ctx context.Context, userID, query string) ([]domain.Meeting, error) {
-	searchQuery := `
-		SELECT DISTINCT m.id, m.user_id, m.file_name, m.status, m.created_at, m.updated_at
-		FROM meetings m
-		LEFT JOIN transcriptions t ON t.meeting_id = m.id
-		LEFT JOIN summaries s ON s.meeting_id = m.id
-		WHERE m.user_id = $1
-		  AND (
-			  to_tsvector('russian', COALESCE(m.file_name, '')) @@ plainto_tsquery('russian', $2)
-			  OR t.text_tsv @@ plainto_tsquery('russian', $2)
-			  OR s.text_tsv @@ plainto_tsquery('russian', $2)
-		  )
-		ORDER BY m.created_at DESC
-	`
-
-	var meetings []domain.Meeting
-	if err := r.db.SelectContext(ctx, &meetings, searchQuery, userID, query); err != nil {
-		return nil, fmt.Errorf("failed to search meetings: %w", err)
-	}
-
-	return meetings, nil
 }

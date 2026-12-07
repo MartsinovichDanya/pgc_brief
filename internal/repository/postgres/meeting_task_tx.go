@@ -33,11 +33,11 @@ func (tx *MeetingTaskTx) CreateMeetingWithTask(ctx context.Context, meeting *dom
 
 	// Создаём встречу
 	meetingQuery := `
-		INSERT INTO meetings (id, user_id, file_name, status, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO meetings (id, user_id, title, file_name, status, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`
 	_, err = sqlxTx.ExecContext(ctx, meetingQuery,
-		meeting.ID, meeting.UserID, meeting.FileName,
+		meeting.ID, meeting.UserID, meeting.Title, meeting.FileName,
 		meeting.Status, meeting.CreatedAt, meeting.UpdatedAt,
 	)
 	if err != nil {

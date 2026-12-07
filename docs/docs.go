@@ -615,6 +615,9 @@ const docTemplate = `{
                 "status": {
                     "type": "string"
                 },
+                "title": {
+                    "type": "string"
+                },
                 "updatedAt": {
                     "type": "string"
                 },

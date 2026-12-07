@@ -53,18 +53,30 @@ func (d *Dispatcher) HandleStart(ctx context.Context, externalID, source string)
 
 // HandleLoad загружает файл и создаёт задачу на обработку.
 func (d *Dispatcher) HandleLoad(ctx context.Context, userID, fileName string) (*domain.Meeting, *domain.ProcessingTask, error) {
-	// Создаём встречу и задачу
-	meeting, task, err := d.meetingService.LoadMeeting(ctx, userID, fileName)
+	return d.HandleLoadWithTitle(ctx, userID, fileName, "")
+}
+
+// HandleLoadWithTitle загружает файл с указанным названием и создаёт задачу на обработку.
+func (d *Dispatcher) HandleLoadWithTitle(ctx context.Context, userID, fileName, title string) (*domain.Meeting, *domain.ProcessingTask, error) {
+	meeting, task, err := d.meetingService.LoadMeetingWithTitle(ctx, userID, fileName, title)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load meeting: %w", err)
 	}
 
-	// Отправляем задачу в worker pool
 	if err := d.workerPool.Submit(worker.TaskItem{TaskID: task.ID}); err != nil {
 		return nil, nil, fmt.Errorf("failed to submit task: %w", err)
 	}
 
 	return meeting, task, nil
+}
+
+// HandleRename переименовывает встречу.
+func (d *Dispatcher) HandleRename(ctx context.Context, userID, meetingID, title string) (*domain.Meeting, error) {
+	meeting, err := d.meetingService.RenameMeeting(ctx, userID, meetingID, title)
+	if err != nil {
+		return nil, fmt.Errorf("failed to rename meeting: %w", err)
+	}
+	return meeting, nil
 }
 
 // HandleList возвращает список встреч пользователя.

@@ -20,6 +20,7 @@ type MeetingRepository interface {
 	GetByIDAndUserID(ctx context.Context, id, userID string) (*domain.Meeting, error)
 	ListByUserID(ctx context.Context, userID string, limit, offset int) ([]domain.Meeting, int, error)
 	UpdateStatus(ctx context.Context, id, status string) error
+	UpdateTitle(ctx context.Context, id, userID, title string) error
 	Delete(ctx context.Context, id string) error
 	DeleteByUserID(ctx context.Context, id, userID string) error
 	Search(ctx context.Context, userID, query string) ([]domain.Meeting, error)

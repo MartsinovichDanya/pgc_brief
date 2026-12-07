@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,11 +36,17 @@ func NewMeetingService(
 
 // LoadMeeting создаёт новую встречу и задачу обработки.
 func (s *MeetingService) LoadMeeting(ctx context.Context, userID, fileName string) (*domain.Meeting, *domain.ProcessingTask, error) {
+	return s.LoadMeetingWithTitle(ctx, userID, fileName, "")
+}
+
+// LoadMeetingWithTitle создаёт новую встречу с названием и задачу обработки.
+func (s *MeetingService) LoadMeetingWithTitle(ctx context.Context, userID, fileName, title string) (*domain.Meeting, *domain.ProcessingTask, error) {
 	now := time.Now()
 
 	meeting := &domain.Meeting{
 		ID:        uuid.New().String(),
 		UserID:    userID,
+		Title:     strings.TrimSpace(title),
 		FileName:  fileName,
 		Status:    string(domain.TaskStatusCreated),
 		CreatedAt: now,
@@ -55,12 +62,30 @@ func (s *MeetingService) LoadMeeting(ctx context.Context, userID, fileName strin
 		UpdatedAt: now,
 	}
 
-	// Атомарное создание встречи и задачи
 	if err := s.meetingTx.CreateMeetingWithTask(ctx, meeting, task); err != nil {
 		return nil, nil, fmt.Errorf("failed to create meeting with task: %w", err)
 	}
 
 	return meeting, task, nil
+}
+
+// RenameMeeting обновляет название встречи.
+func (s *MeetingService) RenameMeeting(ctx context.Context, userID, meetingID, title string) (*domain.Meeting, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil, fmt.Errorf("title cannot be empty")
+	}
+
+	// Проверяем существование и доступ
+	if _, err := s.GetMeeting(ctx, userID, meetingID); err != nil {
+		return nil, err
+	}
+
+	if err := s.meetingRepo.UpdateTitle(ctx, meetingID, userID, title); err != nil {
+		return nil, fmt.Errorf("failed to rename meeting: %w", err)
+	}
+
+	return s.GetMeeting(ctx, userID, meetingID)
 }
 
 // GetMeeting возвращает встречу по ID с проверкой прав доступа.

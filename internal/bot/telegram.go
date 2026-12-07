@@ -14,11 +14,11 @@ import (
 	tele "gopkg.in/telebot.v3"
 
 	httpclient "github.com/MartsinovichDanya/pgc_brief/internal/client/http"
+	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
 )
 
 const meetingsPerPage = 5
 
-// Названия кнопок главного нижнего меню.
 const (
 	menuBtnList   = "📋 Мои встречи"
 	menuBtnUpload = "📤 Загрузить запись"
@@ -27,13 +27,13 @@ const (
 	menuBtnHelp   = "ℹ️ Помощь"
 )
 
-// Уникальные идентификаторы inline-кнопок (короткие, чтобы укладываться в лимит 64 байта callback_data).
 const (
 	cbListPage    = "m_pg"
 	cbViewMeeting = "m_vw"
 	cbStatus      = "m_st"
 	cbSummary     = "m_sm"
 	cbTranscript  = "m_tr"
+	cbAskMeeting  = "m_ak"
 	cbRename      = "m_rn"
 	cbRetry       = "m_rt"
 	cbDeleteAsk   = "m_da"
@@ -47,6 +47,7 @@ const (
 	modeNone inputMode = iota
 	modeSearch
 	modeChat
+	modeChatMeeting
 	modeRename
 )
 
@@ -63,9 +64,8 @@ type TelegramBot struct {
 
 	mainMenu *tele.ReplyMarkup
 
-	mu          sync.RWMutex
-	states      map[int64]userState
-	customNames map[int64]map[string]string // telegramID -> meetingID -> custom title
+	mu     sync.RWMutex
+	states map[int64]userState
 }
 
 // NewTelegramBot создаёт новый Telegram-бот.
@@ -90,22 +90,19 @@ func NewTelegramBot(token, apiURL string, logger *zap.Logger) (*TelegramBot, err
 	httpCl := httpclient.NewClient(apiURL, 60*time.Second)
 
 	return &TelegramBot{
-		bot:         b,
-		httpClient:  httpCl,
-		logger:      logger,
-		mainMenu:    menu,
-		states:      make(map[int64]userState),
-		customNames: make(map[int64]map[string]string),
+		bot:        b,
+		httpClient: httpCl,
+		logger:     logger,
+		mainMenu:   menu,
+		states:     make(map[int64]userState),
 	}, nil
 }
 
 // Start запускает Telegram-бот.
 func (tb *TelegramBot) Start() {
 	tb.logger.Info("starting telegram bot")
-
 	tb.registerCommands()
 	tb.registerHandlers()
-
 	tb.bot.Start()
 }
 
@@ -128,7 +125,6 @@ func (tb *TelegramBot) registerCommands() {
 	}
 }
 
-// getUserUUID регистрирует пользователя (если нужно) и возвращает его UUID.
 func (tb *TelegramBot) getUserUUID(ctx context.Context, telegramID int64) (string, error) {
 	externalID := fmt.Sprintf("tg_%d", telegramID)
 	user, err := tb.httpClient.Start(ctx, externalID, "telegram")
@@ -138,9 +134,7 @@ func (tb *TelegramBot) getUserUUID(ctx context.Context, telegramID int64) (strin
 	return user.ID, nil
 }
 
-// registerHandlers регистрирует все обработчики команд, кнопок и медиа.
 func (tb *TelegramBot) registerHandlers() {
-	// Команды
 	tb.bot.Handle("/start", tb.handleStart)
 	tb.bot.Handle("/help", tb.handleHelp)
 	tb.bot.Handle("/list", tb.handleList)
@@ -151,33 +145,29 @@ func (tb *TelegramBot) registerHandlers() {
 	tb.bot.Handle("/retry", tb.handleRetry)
 	tb.bot.Handle("/delete", tb.handleDelete)
 
-	// Кнопки главного меню
 	tb.bot.Handle(menuBtnList, tb.handleList)
 	tb.bot.Handle(menuBtnUpload, tb.handleUploadPrompt)
 	tb.bot.Handle(menuBtnSearch, tb.handleSearchPrompt)
 	tb.bot.Handle(menuBtnChat, tb.handleChatPrompt)
 	tb.bot.Handle(menuBtnHelp, tb.handleHelp)
 
-	// Inline-кнопки
 	tb.bot.Handle(&tele.Btn{Unique: cbListPage}, tb.handleCallbackListPage)
 	tb.bot.Handle(&tele.Btn{Unique: cbViewMeeting}, tb.handleCallbackViewMeeting)
 	tb.bot.Handle(&tele.Btn{Unique: cbStatus}, tb.handleCallbackStatus)
 	tb.bot.Handle(&tele.Btn{Unique: cbSummary}, tb.handleCallbackSummary)
 	tb.bot.Handle(&tele.Btn{Unique: cbTranscript}, tb.handleCallbackTranscript)
+	tb.bot.Handle(&tele.Btn{Unique: cbAskMeeting}, tb.handleCallbackAskMeeting)
 	tb.bot.Handle(&tele.Btn{Unique: cbRename}, tb.handleCallbackRename)
 	tb.bot.Handle(&tele.Btn{Unique: cbRetry}, tb.handleCallbackRetry)
 	tb.bot.Handle(&tele.Btn{Unique: cbDeleteAsk}, tb.handleCallbackDeleteAsk)
 	tb.bot.Handle(&tele.Btn{Unique: cbDeleteYes}, tb.handleCallbackDeleteYes)
 	tb.bot.Handle(&tele.Btn{Unique: cbCancelState}, tb.handleCallbackCancelState)
 
-	// Медиа и текст
 	tb.bot.Handle(tele.OnVoice, tb.handleVoice)
 	tb.bot.Handle(tele.OnAudio, tb.handleAudio)
 	tb.bot.Handle(tele.OnDocument, tb.handleDocument)
 	tb.bot.Handle(tele.OnText, tb.handleText)
 }
-
-// --- Управление состоянием и именами встреч ---
 
 func (tb *TelegramBot) setState(telegramID int64, st userState) {
 	tb.mu.Lock()
@@ -199,60 +189,20 @@ func (tb *TelegramBot) clearState(telegramID int64) {
 	delete(tb.states, telegramID)
 }
 
-func (tb *TelegramBot) setCustomName(telegramID int64, meetingID, title string) {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		return
+func meetingTitle(m *domain.Meeting) string {
+	if m == nil {
+		return "Встреча"
 	}
-	tb.mu.Lock()
-	defer tb.mu.Unlock()
-	if tb.customNames[telegramID] == nil {
-		tb.customNames[telegramID] = make(map[string]string)
+	if t := strings.TrimSpace(m.Title); t != "" {
+		return t
 	}
-	tb.customNames[telegramID][meetingID] = title
-}
-
-func (tb *TelegramBot) getCustomName(telegramID int64, meetingID string) (string, bool) {
-	tb.mu.RLock()
-	defer tb.mu.RUnlock()
-	if m, ok := tb.customNames[telegramID]; ok {
-		name, exists := m[meetingID]
-		return name, exists
-	}
-	return "", false
-}
-
-func (tb *TelegramBot) deleteCustomName(telegramID int64, meetingID string) {
-	tb.mu.Lock()
-	defer tb.mu.Unlock()
-	if m, ok := tb.customNames[telegramID]; ok {
-		delete(m, meetingID)
-	}
-}
-
-func (tb *TelegramBot) meetingTitle(telegramID int64, meetingID, fileName string, createdAt time.Time) string {
-	if custom, ok := tb.getCustomName(telegramID, meetingID); ok && custom != "" {
-		return custom
-	}
-
-	base := filepath.Base(strings.TrimSpace(fileName))
-	if base != "" && base != "." && !strings.HasPrefix(base, "telegram_upload_") {
-		ext := filepath.Ext(base)
-		name := strings.TrimSuffix(base, ext)
-		name = strings.ReplaceAll(name, "_", " ")
-		name = strings.TrimSpace(name)
-		if name != "" {
-			return name
-		}
-	}
-
-	if !createdAt.IsZero() {
-		return fmt.Sprintf("Встреча от %s", createdAt.Format("02.01 15:04"))
+	if !m.CreatedAt.IsZero() {
+		return fmt.Sprintf("Встреча от %s", m.CreatedAt.Format("02.01 15:04"))
 	}
 	return "Встреча без названия"
 }
 
-// --- Обработчики меню и команд ---
+// --- Меню и команды ---
 
 func (tb *TelegramBot) handleStart(c tele.Context) error {
 	tb.clearState(c.Sender().ID)
@@ -270,11 +220,10 @@ func (tb *TelegramBot) handleStart(c tele.Context) error {
 	)
 
 	welcome := "👋 Добро пожаловать в помощник для конспектирования встреч!\n\n" +
-		"Что можно делать:\n" +
 		"• 🎤 Отправьте голосовое, аудиофайл или документ — я расшифрую запись и сделаю краткую выжимку.\n" +
 		"• ✏️ Добавьте подпись к файлу при отправке, чтобы сразу задать название встречи.\n" +
-		"• 📋 Выбирайте встречи кнопками в меню «Мои встречи».\n" +
-		"• 💬 Задавайте любые вопросы по вашим встречам прямо в чат."
+		"• 📋 Выбирайте встречи кнопками в разделе «Мои встречи».\n" +
+		"• 💬 Задавайте вопросы по встречам прямо в чат."
 
 	return c.Send(welcome, tb.mainMenu)
 }
@@ -284,11 +233,11 @@ func (tb *TelegramBot) handleHelp(c tele.Context) error {
 
 	helpText := "ℹ️ Как пользоваться ботом\n\n" +
 		"1️⃣ Загрузите запись\n" +
-		"Отправьте голосовое сообщение, аудио или файл. Если добавить подпись к сообщению, она станет названием встречи.\n\n" +
-		"2️⃣ Управляйте встречами через кнопки\n" +
-		"Нажмите «📋 Мои встречи», чтобы открыть нужную встречу, посмотреть выжимку, полную транскрипцию, переименовать или удалить её.\n\n" +
-		"3️⃣ Поиск и вопросы к AI\n" +
-		"Нажмите «🔍 Поиск» для поиска по ключевым словам или просто напишите вопрос в чат — бот ответит на основе ваших встреч."
+		"Отправьте голосовое сообщение, аудио или файл. Подпись к сообщению сразу станет названием встречи.\n\n" +
+		"2️⃣ Управляйте встречами кнопками\n" +
+		"Откройте «📋 Мои встречи», чтобы посмотреть выжимку, полную транскрипцию, задать вопрос по конкретной встрече, переименовать или удалить её.\n\n" +
+		"3️⃣ Поиск и общий AI-чат\n" +
+		"Нажмите «🔍 Поиск» для поиска по названию и тексту встреч или просто напишите вопрос в чат."
 
 	return c.Send(helpText, tb.mainMenu)
 }
@@ -309,7 +258,7 @@ func (tb *TelegramBot) handleSearchPrompt(c tele.Context) error {
 
 func (tb *TelegramBot) handleChatPrompt(c tele.Context) error {
 	tb.setState(c.Sender().ID, userState{mode: modeChat})
-	return c.Send("💬 Напишите ваш вопрос по встречам:", tb.cancelMarkup())
+	return c.Send("💬 Напишите ваш вопрос по всем встречам:", tb.cancelMarkup())
 }
 
 func (tb *TelegramBot) handleList(c tele.Context) error {
@@ -350,7 +299,7 @@ func (tb *TelegramBot) handleChat(c tele.Context) error {
 	if len(args) == 0 {
 		return tb.handleChatPrompt(c)
 	}
-	return tb.runChat(c, strings.Join(args, " "))
+	return tb.runChat(c, nil, strings.Join(args, " "))
 }
 
 func (tb *TelegramBot) handleRetry(c tele.Context) error {
@@ -384,14 +333,12 @@ func (tb *TelegramBot) handleCallbackListPage(c tele.Context) error {
 
 func (tb *TelegramBot) handleCallbackViewMeeting(c tele.Context) error {
 	_ = c.Respond()
-	meetingID := c.Callback().Data
-	return tb.showMeetingCard(c, meetingID, true)
+	return tb.showMeetingCard(c, c.Callback().Data, true)
 }
 
 func (tb *TelegramBot) handleCallbackStatus(c tele.Context) error {
 	_ = c.Respond(&tele.CallbackResponse{Text: "Обновляю статус..."})
-	meetingID := c.Callback().Data
-	return tb.showMeetingStatus(c, meetingID, true)
+	return tb.showMeetingStatus(c, c.Callback().Data, true)
 }
 
 func (tb *TelegramBot) handleCallbackSummary(c tele.Context) error {
@@ -411,7 +358,7 @@ func (tb *TelegramBot) handleCallbackSummary(c tele.Context) error {
 		return c.Send("❌ Не удалось получить выжимку встречи.")
 	}
 
-	title := tb.meetingTitle(c.Sender().ID, result.Meeting.ID, result.Meeting.FileName, result.Meeting.CreatedAt)
+	title := meetingTitle(result.Meeting)
 	if result.Summary == nil || strings.TrimSpace(result.Summary.Text) == "" {
 		return c.Send(fmt.Sprintf("📋 Выжимка для «%s» ещё не готова.", title))
 	}
@@ -436,12 +383,32 @@ func (tb *TelegramBot) handleCallbackTranscript(c tele.Context) error {
 		return c.Send("❌ Не удалось получить транскрипцию встречи.")
 	}
 
-	title := tb.meetingTitle(c.Sender().ID, result.Meeting.ID, result.Meeting.FileName, result.Meeting.CreatedAt)
+	title := meetingTitle(result.Meeting)
 	if result.Transcription == nil || strings.TrimSpace(result.Transcription.Text) == "" {
 		return c.Send(fmt.Sprintf("📝 Транскрипция для «%s» ещё не готова.", title))
 	}
 
 	return tb.sendLongText(c, fmt.Sprintf("📝 Транскрипция — «%s»:\n\n%s", title, result.Transcription.Text))
+}
+
+func (tb *TelegramBot) handleCallbackAskMeeting(c tele.Context) error {
+	_ = c.Respond()
+	meetingID := c.Callback().Data
+
+	ctx := context.Background()
+	title := "выбранной встрече"
+	if userID, err := tb.getUserUUID(ctx, c.Sender().ID); err == nil {
+		if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+			title = "встрече «" + meetingTitle(m) + "»"
+		}
+	}
+
+	tb.setState(c.Sender().ID, userState{
+		mode:            modeChatMeeting,
+		targetMeetingID: meetingID,
+	})
+
+	return c.Send(fmt.Sprintf("💬 Задайте вопрос по %s:", title), tb.cancelMarkup())
 }
 
 func (tb *TelegramBot) handleCallbackRename(c tele.Context) error {
@@ -451,8 +418,8 @@ func (tb *TelegramBot) handleCallbackRename(c tele.Context) error {
 	ctx := context.Background()
 	title := "выбранной встречи"
 	if userID, err := tb.getUserUUID(ctx, c.Sender().ID); err == nil {
-		if result, getErr := tb.httpClient.GetFull(ctx, userID, meetingID); getErr == nil {
-			title = "«" + tb.meetingTitle(c.Sender().ID, result.Meeting.ID, result.Meeting.FileName, result.Meeting.CreatedAt) + "»"
+		if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+			title = "«" + meetingTitle(m) + "»"
 		}
 	}
 
@@ -466,8 +433,7 @@ func (tb *TelegramBot) handleCallbackRename(c tele.Context) error {
 
 func (tb *TelegramBot) handleCallbackRetry(c tele.Context) error {
 	_ = c.Respond(&tele.CallbackResponse{Text: "Перезапускаю обработку..."})
-	meetingID := c.Callback().Data
-	return tb.retryMeeting(c, meetingID, true)
+	return tb.retryMeeting(c, c.Callback().Data, true)
 }
 
 func (tb *TelegramBot) handleCallbackDeleteAsk(c tele.Context) error {
@@ -477,8 +443,8 @@ func (tb *TelegramBot) handleCallbackDeleteAsk(c tele.Context) error {
 	ctx := context.Background()
 	title := "эту встречу"
 	if userID, err := tb.getUserUUID(ctx, c.Sender().ID); err == nil {
-		if result, getErr := tb.httpClient.GetFull(ctx, userID, meetingID); getErr == nil {
-			title = "«" + tb.meetingTitle(c.Sender().ID, result.Meeting.ID, result.Meeting.FileName, result.Meeting.CreatedAt) + "»"
+		if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+			title = "«" + meetingTitle(m) + "»"
 		}
 	}
 
@@ -496,8 +462,7 @@ func (tb *TelegramBot) handleCallbackDeleteAsk(c tele.Context) error {
 
 func (tb *TelegramBot) handleCallbackDeleteYes(c tele.Context) error {
 	_ = c.Respond(&tele.CallbackResponse{Text: "Удалено"})
-	meetingID := c.Callback().Data
-	return tb.deleteMeeting(c, meetingID, true)
+	return tb.deleteMeeting(c, c.Callback().Data, true)
 }
 
 func (tb *TelegramBot) handleCallbackCancelState(c tele.Context) error {
@@ -506,7 +471,7 @@ func (tb *TelegramBot) handleCallbackCancelState(c tele.Context) error {
 	return tb.sendOrEdit(c, "Действие отменено.")
 }
 
-// --- Бизнес-логика экранов ---
+// --- Экраны ---
 
 func (tb *TelegramBot) renderMeetingsPage(c tele.Context, page int, edit bool) error {
 	ctx := context.Background()
@@ -547,9 +512,10 @@ func (tb *TelegramBot) renderMeetingsPage(c tele.Context, page int, edit bool) e
 	markup := &tele.ReplyMarkup{}
 	var rows []tele.Row
 
-	for _, m := range meetings[start:end] {
-		title := tb.meetingTitle(c.Sender().ID, m.ID, m.FileName, m.CreatedAt)
-		btnLabel := fmt.Sprintf("%s %s · %s", statusEmoji(string(m.Status)), truncateRunes(title, 32), m.CreatedAt.Format("02.01 15:04"))
+	for i := range meetings[start:end] {
+		m := meetings[start+i]
+		title := meetingTitle(&m)
+		btnLabel := fmt.Sprintf("%s %s · %s", statusEmoji(m.Status), truncateRunes(title, 32), m.CreatedAt.Format("02.01 15:04"))
 		rows = append(rows, markup.Row(markup.Data(btnLabel, cbViewMeeting, m.ID)))
 	}
 
@@ -590,8 +556,7 @@ func (tb *TelegramBot) showMeetingCard(c tele.Context, meetingID string, edit bo
 	}
 
 	m := result.Meeting
-	title := tb.meetingTitle(c.Sender().ID, m.ID, m.FileName, m.CreatedAt)
-	statusStr := string(m.Status)
+	title := meetingTitle(m)
 
 	summaryReady := "⏳ ещё не готова"
 	if result.Summary != nil && strings.TrimSpace(result.Summary.Text) != "" {
@@ -609,7 +574,7 @@ func (tb *TelegramBot) showMeetingCard(c tele.Context, meetingID string, edit bo
 			"📋 Выжимка: %s\n"+
 			"📝 Транскрипция: %s",
 		title,
-		statusEmoji(statusStr), statusLabel(statusStr),
+		statusEmoji(m.Status), statusLabel(m.Status),
 		m.CreatedAt.Format("02.01.2006 15:04"),
 		summaryReady,
 		transcriptReady,
@@ -636,9 +601,9 @@ func (tb *TelegramBot) showMeetingStatus(c tele.Context, meetingID string, edit 
 		return c.Send("❌ Не удалось получить статус встречи.")
 	}
 
-	title := tb.meetingTitle(c.Sender().ID, meetingID, "", task.CreatedAt)
-	if full, getErr := tb.httpClient.GetFull(ctx, userID, meetingID); getErr == nil {
-		title = tb.meetingTitle(c.Sender().ID, full.Meeting.ID, full.Meeting.FileName, full.Meeting.CreatedAt)
+	title := fmt.Sprintf("Встреча от %s", task.CreatedAt.Format("02.01 15:04"))
+	if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+		title = meetingTitle(m)
 	}
 
 	statusStr := string(task.Status)
@@ -691,9 +656,9 @@ func (tb *TelegramBot) retryMeeting(c tele.Context, meetingID string, edit bool)
 		return c.Send("❌ Не удалось перезапустить обработку. Проверьте статус встречи.")
 	}
 
-	title := tb.meetingTitle(c.Sender().ID, meetingID, "", task.CreatedAt)
-	if full, getErr := tb.httpClient.GetFull(ctx, userID, meetingID); getErr == nil {
-		title = tb.meetingTitle(c.Sender().ID, full.Meeting.ID, full.Meeting.FileName, full.Meeting.CreatedAt)
+	title := fmt.Sprintf("Встреча от %s", task.CreatedAt.Format("02.01 15:04"))
+	if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+		title = meetingTitle(m)
 	}
 
 	msg := fmt.Sprintf(
@@ -727,9 +692,9 @@ func (tb *TelegramBot) deleteMeeting(c tele.Context, meetingID string, edit bool
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	title := tb.meetingTitle(c.Sender().ID, meetingID, "", time.Time{})
-	if full, getErr := tb.httpClient.GetFull(ctx, userID, meetingID); getErr == nil {
-		title = tb.meetingTitle(c.Sender().ID, full.Meeting.ID, full.Meeting.FileName, full.Meeting.CreatedAt)
+	title := "выбранная встреча"
+	if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+		title = "«" + meetingTitle(m) + "»"
 	}
 
 	if deleteErr := tb.httpClient.Delete(ctx, userID, meetingID); deleteErr != nil {
@@ -737,14 +702,12 @@ func (tb *TelegramBot) deleteMeeting(c tele.Context, meetingID string, edit bool
 		return c.Send("❌ Ошибка удаления встречи.")
 	}
 
-	tb.deleteCustomName(c.Sender().ID, meetingID)
-
 	markup := &tele.ReplyMarkup{}
 	markup.Inline(
 		markup.Row(markup.Data("📋 К списку встреч", cbListPage, "0")),
 	)
 
-	msg := fmt.Sprintf("✅ Встреча «%s» удалена.", title)
+	msg := fmt.Sprintf("✅ Встреча %s удалена.", title)
 	if edit {
 		return tb.sendOrEdit(c, msg, markup)
 	}
@@ -771,9 +734,10 @@ func (tb *TelegramBot) runSearch(c tele.Context, keyword string) error {
 
 	markup := &tele.ReplyMarkup{}
 	var rows []tele.Row
-	for _, m := range meetings {
-		title := tb.meetingTitle(c.Sender().ID, m.ID, m.FileName, m.CreatedAt)
-		btnLabel := fmt.Sprintf("%s %s · %s", statusEmoji(string(m.Status)), truncateRunes(title, 32), m.CreatedAt.Format("02.01 15:04"))
+	for i := range meetings {
+		m := meetings[i]
+		title := meetingTitle(&m)
+		btnLabel := fmt.Sprintf("%s %s · %s", statusEmoji(m.Status), truncateRunes(title, 32), m.CreatedAt.Format("02.01 15:04"))
 		rows = append(rows, markup.Row(markup.Data(btnLabel, cbViewMeeting, m.ID)))
 	}
 	markup.Inline(rows...)
@@ -781,7 +745,7 @@ func (tb *TelegramBot) runSearch(c tele.Context, keyword string) error {
 	return c.Send(fmt.Sprintf("🔍 Найдено по запросу «%s»: %d\nВыберите встречу:", keyword, len(meetings)), markup)
 }
 
-func (tb *TelegramBot) runChat(c tele.Context, question string) error {
+func (tb *TelegramBot) runChat(c tele.Context, meetingID *string, question string) error {
 	ctx := context.Background()
 	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
 	if err != nil {
@@ -789,7 +753,7 @@ func (tb *TelegramBot) runChat(c tele.Context, question string) error {
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	answer, chatErr := tb.httpClient.Chat(ctx, userID, nil, question)
+	answer, chatErr := tb.httpClient.Chat(ctx, userID, meetingID, question)
 	if chatErr != nil {
 		tb.logger.Error("failed to chat", zap.Error(chatErr))
 		return c.Send("❌ Ошибка получения ответа от AI.")
@@ -803,51 +767,37 @@ func (tb *TelegramBot) runChat(c tele.Context, question string) error {
 func (tb *TelegramBot) handleVoice(c tele.Context) error {
 	tb.clearState(c.Sender().ID)
 
-	tb.logger.Info("voice message received",
-		zap.Int64("telegram_id", c.Sender().ID),
-		zap.Int("duration", c.Message().Voice.Duration),
-	)
-
-	desiredName := buildUploadFileName(c.Message().Caption, "", "Голосовая_встреча", ".ogg")
-	return tb.processMediaUpload(c, &c.Message().Voice.File, desiredName, "Голосовое сообщение")
+	title := buildTitle(c.Message().Caption, "", "Голосовая встреча")
+	fileName := buildUploadFileName(title, "", ".ogg")
+	return tb.processMediaUpload(c, &c.Message().Voice.File, fileName, title, "Голосовое сообщение")
 }
 
 func (tb *TelegramBot) handleAudio(c tele.Context) error {
 	tb.clearState(c.Sender().ID)
 
 	audio := c.Message().Audio
-	tb.logger.Info("audio file received",
-		zap.Int64("telegram_id", c.Sender().ID),
-		zap.String("file_name", audio.FileName),
-	)
-
-	origName := audio.FileName
-	if strings.TrimSpace(audio.Title) != "" {
-		ext := filepath.Ext(audio.FileName)
-		if ext == "" {
-			ext = ".mp3"
-		}
-		origName = audio.Title + ext
+	origTitle := strings.TrimSpace(audio.Title)
+	if origTitle == "" {
+		origTitle = strings.TrimSuffix(filepath.Base(audio.FileName), filepath.Ext(audio.FileName))
 	}
 
-	desiredName := buildUploadFileName(c.Message().Caption, origName, "Аудио_встреча", ".mp3")
-	return tb.processMediaUpload(c, &audio.File, desiredName, "Аудиофайл")
+	title := buildTitle(c.Message().Caption, origTitle, "Аудио встреча")
+	fileName := buildUploadFileName(title, audio.FileName, ".mp3")
+	return tb.processMediaUpload(c, &audio.File, fileName, title, "Аудиофайл")
 }
 
 func (tb *TelegramBot) handleDocument(c tele.Context) error {
 	tb.clearState(c.Sender().ID)
 
 	doc := c.Message().Document
-	tb.logger.Info("document received",
-		zap.Int64("telegram_id", c.Sender().ID),
-		zap.String("file_name", doc.FileName),
-	)
+	origTitle := strings.TrimSuffix(filepath.Base(doc.FileName), filepath.Ext(doc.FileName))
 
-	desiredName := buildUploadFileName(c.Message().Caption, doc.FileName, "Запись_встречи", ".ogg")
-	return tb.processMediaUpload(c, &doc.File, desiredName, "Файл")
+	title := buildTitle(c.Message().Caption, origTitle, "Запись встречи")
+	fileName := buildUploadFileName(title, doc.FileName, ".ogg")
+	return tb.processMediaUpload(c, &doc.File, fileName, title, "Файл")
 }
 
-func (tb *TelegramBot) processMediaUpload(c tele.Context, file *tele.File, desiredFileName, sourceLabel string) error {
+func (tb *TelegramBot) processMediaUpload(c tele.Context, file *tele.File, desiredFileName, title, sourceLabel string) error {
 	ctx := context.Background()
 	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
 	if err != nil {
@@ -862,16 +812,10 @@ func (tb *TelegramBot) processMediaUpload(c tele.Context, file *tele.File, desir
 	}
 	defer os.RemoveAll(filepath.Dir(filePath))
 
-	meeting, task, loadErr := tb.httpClient.Load(ctx, userID, filePath)
+	meeting, task, loadErr := tb.httpClient.LoadWithTitle(ctx, userID, filePath, title)
 	if loadErr != nil {
 		tb.logger.Error("failed to load file", zap.Error(loadErr))
 		return c.Send("❌ Ошибка создания задачи обработки.")
-	}
-
-	title := tb.meetingTitle(c.Sender().ID, meeting.ID, desiredFileName, time.Now())
-	if caption := strings.TrimSpace(c.Message().Caption); caption != "" {
-		tb.setCustomName(c.Sender().ID, meeting.ID, caption)
-		title = caption
 	}
 
 	markup := &tele.ReplyMarkup{}
@@ -890,7 +834,7 @@ func (tb *TelegramBot) processMediaUpload(c tele.Context, file *tele.File, desir
 			"📌 Название: %s\n"+
 			"%s Статус: %s",
 		sourceLabel,
-		title,
+		meetingTitle(meeting),
 		statusEmoji(string(task.Status)),
 		statusLabel(string(task.Status)),
 	)
@@ -911,12 +855,24 @@ func (tb *TelegramBot) handleText(c tele.Context) error {
 	case modeSearch:
 		return tb.runSearch(c, text)
 	case modeRename:
-		tb.setCustomName(c.Sender().ID, st.targetMeetingID, text)
+		ctx := context.Background()
+		userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+		if err != nil {
+			tb.logger.Error("failed to get user UUID", zap.Error(err))
+			return c.Send("❌ Ошибка регистрации пользователя.")
+		}
+		if _, err := tb.httpClient.Rename(ctx, userID, st.targetMeetingID, text); err != nil {
+			tb.logger.Error("failed to rename meeting", zap.Error(err))
+			return c.Send("❌ Не удалось переименовать встречу.")
+		}
 		return tb.showMeetingCard(c, st.targetMeetingID, false)
+	case modeChatMeeting:
+		meetingID := st.targetMeetingID
+		return tb.runChat(c, &meetingID, text)
 	case modeChat:
-		return tb.runChat(c, text)
+		return tb.runChat(c, nil, text)
 	default:
-		return tb.runChat(c, text)
+		return tb.runChat(c, nil, text)
 	}
 }
 
@@ -930,14 +886,15 @@ func (tb *TelegramBot) meetingCardMarkup(meetingID string) *tele.ReplyMarkup {
 			markup.Data("📝 Транскрипция", cbTranscript, meetingID),
 		),
 		markup.Row(
+			markup.Data("💬 Вопрос по встрече", cbAskMeeting, meetingID),
 			markup.Data("🔄 Статус", cbStatus, meetingID),
+		),
+		markup.Row(
 			markup.Data("✏️ Переименовать", cbRename, meetingID),
-		),
-		markup.Row(
 			markup.Data("🔁 Повторить", cbRetry, meetingID),
-			markup.Data("🗑 Удалить", cbDeleteAsk, meetingID),
 		),
 		markup.Row(
+			markup.Data("🗑 Удалить", cbDeleteAsk, meetingID),
 			markup.Data("⬅️ К списку встреч", cbListPage, "0"),
 		),
 	)
@@ -971,7 +928,6 @@ func (tb *TelegramBot) sendLongText(c tele.Context, text string) error {
 		if end > len(runes) {
 			end = len(runes)
 		} else {
-			// Стараемся резать по переводу строки, чтобы не разрывать абзац
 			for i := end; i > end-400 && i > 0; i-- {
 				if runes[i-1] == '\n' {
 					end = i
@@ -1016,27 +972,22 @@ func (tb *TelegramBot) downloadFile(file *tele.File, desiredFileName string) (st
 	return targetPath, nil
 }
 
-func buildUploadFileName(caption, originalName, defaultPrefix, defaultExt string) string {
+func buildTitle(caption, origTitle, defaultPrefix string) string {
+	if capTrim := strings.TrimSpace(caption); capTrim != "" {
+		return capTrim
+	}
+	if origTrim := strings.TrimSpace(origTitle); origTrim != "" {
+		return strings.ReplaceAll(origTrim, "_", " ")
+	}
+	return fmt.Sprintf("%s %s", defaultPrefix, time.Now().Format("02.01 15:04"))
+}
+
+func buildUploadFileName(title, originalName, defaultExt string) string {
 	ext := filepath.Ext(originalName)
 	if ext == "" {
 		ext = defaultExt
 	}
-
-	if capTrim := strings.TrimSpace(caption); capTrim != "" {
-		if filepath.Ext(capTrim) == "" {
-			return capTrim + ext
-		}
-		return capTrim
-	}
-
-	if origTrim := strings.TrimSpace(originalName); origTrim != "" {
-		if filepath.Ext(origTrim) == "" {
-			return origTrim + ext
-		}
-		return origTrim
-	}
-
-	return fmt.Sprintf("%s_%s%s", defaultPrefix, time.Now().Format("02.01_15-04"), ext)
+	return title + ext
 }
 
 func sanitizeFileName(name string) string {

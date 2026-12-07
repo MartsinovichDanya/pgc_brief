@@ -82,6 +82,12 @@ type DeleteResponse struct {
 	Message string `json:"message"`
 }
 
+// RenameRequest — запрос на переименование встречи.
+type RenameRequest struct {
+	UserID string `json:"user_id"`
+	Title  string `json:"title"`
+}
+
 // TranscriptionResponse — ответ с транскрипцией.
 type TranscriptionResponse struct {
 	Meeting       *domain.Meeting       `json:"meeting"`
@@ -183,6 +189,13 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 	ext := filepath.Ext(header.Filename)
 	uniqueName := uuid.New().String() + ext
 	filePath := filepath.Join(h.uploadsDir, uniqueName)
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		origBase := filepath.Base(header.Filename)
+		title = strings.TrimSuffix(origBase, filepath.Ext(origBase))
+		title = strings.ReplaceAll(title, "_", " ")
+		title = strings.TrimSpace(title)
+	}
 
 	dst, createErr := os.Create(filePath)
 	if createErr != nil {
@@ -205,7 +218,7 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 		zap.Int64("size", header.Size),
 	)
 
-	meeting, task, loadErr := h.dispatcher.HandleLoad(r.Context(), userID, filePath)
+	meeting, task, loadErr := h.dispatcher.HandleLoadWithTitle(r.Context(), userID, filePath, title)
 	if loadErr != nil {
 		h.logger.Error("handle load failed", zap.Error(loadErr))
 		respondError(w, http.StatusInternalServerError, loadErr.Error())
@@ -216,6 +229,48 @@ func (h *Handlers) HandleLoad(w http.ResponseWriter, r *http.Request) {
 		"meeting": meeting,
 		"task":    task,
 	})
+}
+
+// HandleRename обновляет название встречи.
+func (h *Handlers) HandleRename(w http.ResponseWriter, r *http.Request) {
+	meetingID := chi.URLParam(r, "id")
+
+	var req RenameRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if req.UserID == "" {
+		req.UserID = r.URL.Query().Get("user_id")
+	}
+	if req.UserID == "" {
+		respondError(w, http.StatusBadRequest, "user_id is required")
+		return
+	}
+
+	req.Title = strings.TrimSpace(req.Title)
+	if req.Title == "" {
+		respondError(w, http.StatusBadRequest, "title is required")
+		return
+	}
+
+	meeting, err := h.dispatcher.HandleRename(r.Context(), req.UserID, meetingID, req.Title)
+	if err != nil {
+		if errors.Is(err, domain.ErrAccessDenied) {
+			respondError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			respondError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		h.logger.Error("handle rename failed", zap.Error(err))
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, meeting)
 }
 
 // HandleList godoc

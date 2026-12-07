@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +46,12 @@ type ChatRequest struct {
 	UserID    string  `json:"user_id"`
 	MeetingID *string `json:"meeting_id"`
 	Question  string  `json:"question"`
+}
+
+// RenameRequest — запрос на переименование встречи.
+type RenameRequest struct {
+	UserID string `json:"user_id"`
+	Title  string `json:"title"`
 }
 
 // ErrorResponse — структура ошибки.
@@ -105,23 +112,29 @@ func (c *Client) Start(ctx context.Context, userID, source string) (*domain.User
 
 // Load загружает файл для обработки.
 func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Meeting, *domain.ProcessingTask, error) {
-	// Открываем файл
+	return c.LoadWithTitle(ctx, userID, filePath, "")
+}
+
+// LoadWithTitle загружает файл и задаёт название встречи.
+func (c *Client) LoadWithTitle(ctx context.Context, userID, filePath, title string) (*domain.Meeting, *domain.ProcessingTask, error) {
 	file, openErr := os.Open(filePath)
 	if openErr != nil {
 		return nil, nil, fmt.Errorf("failed to open file: %w", openErr)
 	}
 	defer file.Close()
 
-	// Создаём multipart form
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
-	// Добавляем user_id
 	if fieldErr := writer.WriteField("user_id", userID); fieldErr != nil {
 		return nil, nil, fmt.Errorf("failed to write user_id field: %w", fieldErr)
 	}
+	if strings.TrimSpace(title) != "" {
+		if fieldErr := writer.WriteField("title", strings.TrimSpace(title)); fieldErr != nil {
+			return nil, nil, fmt.Errorf("failed to write title field: %w", fieldErr)
+		}
+	}
 
-	// Добавляем файл
 	part, partErr := writer.CreateFormFile("file", filepath.Base(filePath))
 	if partErr != nil {
 		return nil, nil, fmt.Errorf("failed to create form file: %w", partErr)
@@ -135,7 +148,6 @@ func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Mee
 		return nil, nil, fmt.Errorf("failed to close multipart writer: %w", closeErr)
 	}
 
-	// Отправляем запрос
 	url := c.baseURL + "/api/meetings/load"
 	req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
 	if reqErr != nil {
@@ -155,6 +167,22 @@ func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Mee
 	}
 
 	return loadResp.Meeting, loadResp.Task, nil
+}
+
+// Rename переименовывает встречу.
+func (c *Client) Rename(ctx context.Context, userID, meetingID, title string) (*domain.Meeting, error) {
+	req := RenameRequest{
+		UserID: userID,
+		Title:  title,
+	}
+
+	var meeting domain.Meeting
+	path := fmt.Sprintf("/api/meetings/%s", meetingID)
+	if err := c.patch(ctx, path, req, &meeting); err != nil {
+		return nil, err
+	}
+
+	return &meeting, nil
 }
 
 // Export экспортирует транскрипцию и возвращает содержимое файла.
@@ -237,16 +265,47 @@ func (c *Client) Status(ctx context.Context, userID, meetingID string) (*domain.
 	return &task, nil
 }
 
-// Search выполняет поиск встреч.
+// Search выполняет поиск встреч (с корректным URL-экранированием).
 func (c *Client) Search(ctx context.Context, userID, query string) ([]domain.Meeting, error) {
-	url := fmt.Sprintf("/api/meetings/search?user_id=%s&query=%s", userID, query)
+	path := fmt.Sprintf("/api/meetings/search?user_id=%s&query=%s",
+		neturl.QueryEscape(userID),
+		neturl.QueryEscape(query),
+	)
 
 	var resp SearchResponse
-	if err := c.get(ctx, url, &resp); err != nil {
+	if err := c.get(ctx, path, &resp); err != nil {
 		return nil, err
 	}
 
 	return resp.Meetings, nil
+}
+
+// patch выполняет PATCH запрос.
+func (c *Client) patch(ctx context.Context, path string, body, result any) error {
+	url := c.baseURL + path
+
+	var reqBody io.Reader
+	if body != nil {
+		jsonData, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("failed to marshal request: %w", err)
+		}
+		reqBody = bytes.NewReader(jsonData)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, url, reqBody)
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	return c.handleResponse(resp, result)
 }
 
 // Chat задаёт вопрос LLM.

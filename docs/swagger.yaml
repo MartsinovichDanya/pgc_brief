@@ -10,6 +10,8 @@ definitions:
         type: string
       status:
         type: string
+      title:
+        type: string
       updatedAt:
         type: string
       userID:
