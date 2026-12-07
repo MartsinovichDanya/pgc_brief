@@ -21,8 +21,13 @@ func main() {
 }
 
 func run() error {
+	configPath := "configs/config.yaml"
+	if envPath, ok := os.LookupEnv("CONFIG_PATH"); ok {
+		configPath = envPath
+	}
+
 	// Загрузка конфигурации
-	cfg, err := config.Load("configs/config.yaml")
+	cfg, err := config.LoadTelegram(configPath)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
@@ -36,14 +41,8 @@ func run() error {
 		_ = log.Sync()
 	}()
 
-	// Проверка токена
-	if cfg.Telegram.Token == "" {
-		return fmt.Errorf("telegram token is required. Set it in config.yaml or TELEGRAM_TOKEN env variable")
-	}
-
 	// Создание бота
-	apiURL := fmt.Sprintf("http://%s:%d", cfg.Server.Host, cfg.Server.Port)
-	telegramBot, err := bot.NewTelegramBot(cfg.Telegram.Token, apiURL, log)
+	telegramBot, err := bot.NewTelegramBot(cfg.Telegram.Token, cfg.Telegram.ServiceURL, log)
 	if err != nil {
 		return fmt.Errorf("failed to create telegram bot: %w", err)
 	}
@@ -51,7 +50,9 @@ func run() error {
 	// Запуск бота в горутине
 	go telegramBot.Start()
 
-	log.Info("telegram bot started successfully")
+	log.Info("telegram bot started successfully",
+		zap.String("service_url", cfg.Telegram.ServiceURL),
+	)
 
 	// Ожидание сигнала завершения
 	quit := make(chan os.Signal, 1)
@@ -67,5 +68,3 @@ func run() error {
 
 	return nil
 }
-
-// TODO объединить бота с сервером

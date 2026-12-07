@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/spf13/viper"
@@ -16,7 +18,6 @@ type Config struct {
 	Worker   WorkerConfig   `mapstructure:"worker"`
 	Logger   LoggerConfig   `mapstructure:"logger"`
 	Uploads  UploadsConfig  `mapstructure:"uploads"`
-	Telegram TelegramConfig `mapstructure:"telegram"`
 }
 
 // ServerConfig — конфигурация сервера
@@ -29,11 +30,6 @@ type ServerConfig struct {
 type UploadsConfig struct {
 	Path      string `mapstructure:"path"`
 	MaxSizeMB int    `mapstructure:"max_size_mb"`
-}
-
-// TelegramConfig — конфигурация Telegram-бота.
-type TelegramConfig struct {
-	Token string `mapstructure:"token"`
 }
 
 // DatabaseConfig — конфигурация базы данных
@@ -111,43 +107,34 @@ type LoggerConfig struct {
 	Format string `mapstructure:"format"`
 }
 
-// Load загружает конфигурацию из файла и переменных окружения
+// Load загружает конфигурацию из файла (если указан) и переменных окружения
 func Load(configPath string) (*Config, error) {
-	viper.SetConfigFile(configPath)
-	viper.SetConfigType("yaml")
+	v := viper.New()
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
 
-	// Чтение переменных окружения
-	viper.AutomaticEnv()
-
-	// Переопределение значений из переменных окружения
-	envBindings := map[string]string{
-		"database.host":     "DATABASE_HOST",
-		"database.port":     "DATABASE_PORT",
-		"database.name":     "DATABASE_NAME",
-		"database.user":     "DATABASE_USER",
-		"database.password": "DATABASE_PASSWORD",
-		"speech.api_key":    "SPEECH_API_KEY",
-		"llm.api_key":       "LLM_API_KEY",
-		"logger.level":      "LOG_LEVEL",
-	}
-
-	for key, env := range envBindings {
-		if err := viper.BindEnv(key, env); err != nil {
-			return nil, fmt.Errorf("failed to bind env %s to %s: %w", key, env, err)
+	if configPath != "" {
+		v.SetConfigFile(configPath)
+		v.SetConfigType("yaml")
+		if err := v.ReadInConfig(); err != nil {
+			return nil, fmt.Errorf("error reading config file: %w", err)
 		}
 	}
 
-	// Чтение конфигурационного файла
-	if err := viper.ReadInConfig(); err != nil {
-		return nil, fmt.Errorf("error reading config file: %w", err)
+	var cfg Config
+	if err := bindEnvs(v, &cfg); err != nil {
+		return nil, fmt.Errorf("failed to bind env variables: %w", err)
 	}
 
-	var cfg Config
-	if err := viper.Unmarshal(&cfg); err != nil {
+	// Сохраняем обратную совместимость с LOG_LEVEL наряду с LOGGER_LEVEL
+	if err := v.BindEnv("logger.level", "LOGGER_LEVEL", "LOG_LEVEL"); err != nil {
+		return nil, fmt.Errorf("failed to bind logger.level env: %w", err)
+	}
+
+	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("error unmarshaling config: %w", err)
 	}
 
-	// Валидация обязательных полей
 	if err := validateConfig(&cfg); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
@@ -169,5 +156,60 @@ func validateConfig(cfg *Config) error {
 	if cfg.Worker.QueueSize <= 0 {
 		return fmt.Errorf("worker.queue_size must be greater than 0")
 	}
+	return nil
+}
+
+// bindEnvs рекурсивно регистрирует все поля структуры (по тегам mapstructure) в Viper,
+// чтобы Unmarshal читал значения из ENV даже если ключ не задан в YAML-файле.
+func bindEnvs(v *viper.Viper, iface any, parts ...string) error {
+	t := reflect.TypeOf(iface)
+	if t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+
+		tag := field.Tag.Get("mapstructure")
+		if tag == "-" {
+			continue
+		}
+
+		name, opts, _ := strings.Cut(tag, ",")
+		if name == "" && !strings.Contains(opts, "squash") {
+			name = strings.ToLower(field.Name)
+		}
+
+		nextParts := parts
+		if name != "" {
+			nextParts = append(append([]string(nil), parts...), name)
+		}
+
+		ft := field.Type
+		if ft.Kind() == reflect.Ptr {
+			ft = ft.Elem()
+		}
+
+		if ft.Kind() == reflect.Struct && ft != reflect.TypeOf(time.Time{}) {
+			if err := bindEnvs(v, reflect.New(ft).Interface(), nextParts...); err != nil {
+				return err
+			}
+			continue
+		}
+
+		if len(nextParts) > 0 {
+			key := strings.Join(nextParts, ".")
+			if err := v.BindEnv(key); err != nil {
+				return fmt.Errorf("bind env %s: %w", key, err)
+			}
+		}
+	}
+
 	return nil
 }

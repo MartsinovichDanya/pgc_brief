@@ -34,5 +34,6 @@ go.work.sum
 # .vscode/
 
 configs/config.yaml
+configs/telegram_config.yaml
 bin/
 uploads/
