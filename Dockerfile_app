@@ -23,7 +23,6 @@ WORKDIR /app
 
 COPY --from=builder /app/bin/app ./bin/app
 COPY --from=builder /app/configs/ ./configs/
-COPY --from=builder /app/migrations/ ./migrations/
 
 RUN mkdir -p uploads && chown -R appuser:appgroup /app
 

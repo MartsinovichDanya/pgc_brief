@@ -62,6 +62,11 @@ func (m *MockMeetingRepository) Search(ctx context.Context, userID, query string
 	return args.Get(0).([]domain.Meeting), args.Error(1)
 }
 
+func (m *MockMeetingRepository) UpdateTitle(ctx context.Context, id, userID, title string) error {
+	args := m.Called(ctx, id, userID, title)
+	return args.Error(0)
+}
+
 // MockTaskRepository — мок репозитория задач.
 type MockTaskRepository struct {
 	mock.Mock
@@ -143,4 +148,77 @@ func TestMeetingService_GetMeeting_Success(t *testing.T) {
 	assert.NotNil(t, meeting)
 	assert.Equal(t, meetingID, meeting.ID)
 	assert.Equal(t, userID, meeting.UserID)
+}
+
+func TestMeetingService_RenameMeeting_Success(t *testing.T) {
+	mockMeetingRepo := new(MockMeetingRepository)
+	mockTaskRepo := new(MockTaskRepository)
+	mockMeetingTx := &postgres.MeetingTaskTx{}
+
+	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
+
+	ctx := context.Background()
+	userID := "user1"
+	meetingID := "meeting1"
+	newTitle := "Новое название"
+
+	existing := &domain.Meeting{
+		ID:     meetingID,
+		UserID: userID,
+		Title:  "Старое название",
+		Status: "completed",
+	}
+	renamed := &domain.Meeting{
+		ID:     meetingID,
+		UserID: userID,
+		Title:  newTitle,
+		Status: "completed",
+	}
+
+	mockMeetingRepo.On("GetByIDAndUserID", ctx, meetingID, userID).Return(existing, nil).Once()
+	mockMeetingRepo.On("UpdateTitle", ctx, meetingID, userID, newTitle).Return(nil).Once()
+	mockMeetingRepo.On("GetByIDAndUserID", ctx, meetingID, userID).Return(renamed, nil).Once()
+
+	meeting, err := service.RenameMeeting(ctx, userID, meetingID, "  "+newTitle+"  ")
+
+	assert.NoError(t, err)
+	assert.NotNil(t, meeting)
+	assert.Equal(t, newTitle, meeting.Title)
+	mockMeetingRepo.AssertExpectations(t)
+}
+
+func TestMeetingService_RenameMeeting_EmptyTitle(t *testing.T) {
+	mockMeetingRepo := new(MockMeetingRepository)
+	mockTaskRepo := new(MockTaskRepository)
+	mockMeetingTx := &postgres.MeetingTaskTx{}
+
+	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
+
+	ctx := context.Background()
+	meeting, err := service.RenameMeeting(ctx, "user1", "meeting1", "   ")
+
+	assert.Error(t, err)
+	assert.Nil(t, meeting)
+	mockMeetingRepo.AssertNotCalled(t, "UpdateTitle", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestMeetingService_RenameMeeting_AccessDenied(t *testing.T) {
+	mockMeetingRepo := new(MockMeetingRepository)
+	mockTaskRepo := new(MockTaskRepository)
+	mockMeetingTx := &postgres.MeetingTaskTx{}
+
+	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
+
+	ctx := context.Background()
+	userID := "user1"
+	meetingID := "meeting1"
+
+	mockMeetingRepo.On("GetByIDAndUserID", ctx, meetingID, userID).Return(nil, domain.ErrNotFound).Once()
+
+	meeting, err := service.RenameMeeting(ctx, userID, meetingID, "Новое название")
+
+	assert.ErrorIs(t, err, domain.ErrAccessDenied)
+	assert.Nil(t, meeting)
+	mockMeetingRepo.AssertNotCalled(t, "UpdateTitle", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	mockMeetingRepo.AssertExpectations(t)
 }

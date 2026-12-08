@@ -861,8 +861,8 @@ func (tb *TelegramBot) handleText(c tele.Context) error {
 			tb.logger.Error("failed to get user UUID", zap.Error(err))
 			return c.Send("❌ Ошибка регистрации пользователя.")
 		}
-		if _, err := tb.httpClient.Rename(ctx, userID, st.targetMeetingID, text); err != nil {
-			tb.logger.Error("failed to rename meeting", zap.Error(err))
+		if _, renErr := tb.httpClient.Rename(ctx, userID, st.targetMeetingID, text); renErr != nil {
+			tb.logger.Error("failed to rename meeting", zap.Error(renErr))
 			return c.Send("❌ Не удалось переименовать встречу.")
 		}
 		return tb.showMeetingCard(c, st.targetMeetingID, false)
@@ -964,9 +964,9 @@ func (tb *TelegramBot) downloadFile(file *tele.File, desiredFileName string) (st
 	}
 	defer outFile.Close()
 
-	if _, err := outFile.ReadFrom(fileData); err != nil {
+	if _, copyErr := outFile.ReadFrom(fileData); copyErr != nil {
 		_ = os.RemoveAll(tmpDir)
-		return "", fmt.Errorf("failed to write temp file: %w", err)
+		return "", fmt.Errorf("failed to write temp file: %w", copyErr)
 	}
 
 	return targetPath, nil
@@ -1011,15 +1011,15 @@ func sanitizeFileName(name string) string {
 	return base
 }
 
-func truncateRunes(s string, max int) string {
+func truncateRunes(s string, maxLen int) string {
 	r := []rune(s)
-	if len(r) <= max {
+	if len(r) <= maxLen {
 		return s
 	}
-	if max <= 1 {
-		return string(r[:max])
+	if maxLen <= 1 {
+		return string(r[:maxLen])
 	}
-	return string(r[:max-1]) + "…"
+	return string(r[:maxLen-1]) + "…"
 }
 
 func statusEmoji(status string) string {
