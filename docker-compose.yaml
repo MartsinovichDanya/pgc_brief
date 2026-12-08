@@ -1,0 +1,85 @@
+services:
+  # PostgreSQL
+  postgres:
+    image: postgres:16-alpine
+    container_name: pgc_brief_postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pgc_brief}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-pgc_brief}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Приложение (HTTP сервер + worker pool + миграции)
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile_app
+    container_name: pgc_brief_app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${SERVER_PORT:-8080}:8080"
+    environment:
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: 8080
+      UPLOADS_PATH: /app/uploads
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: ${POSTGRES_DB:-pgc_brief}
+      DATABASE_USER: ${POSTGRES_USER:-postgres}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      DATABASE_SSLMODE: disable
+      SPEECH_API_KEY: ${SPEECH_API_KEY:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LOGGER_LEVEL: ${LOGGER_LEVEL:-info}
+      LOGGER_FORMAT: ${LOGGER_FORMAT:-json}
+    volumes:
+      - ./configs:/app/configs:ro
+      - uploads_data:/app/uploads
+    restart: unless-stopped
+
+  # Telegram-бот
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile_bot
+    container_name: pgc_brief_bot
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      CONFIG_PATH: ${BOT_CONFIG_PATH:-configs/config.yaml}
+      TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
+      TELEGRAM_SERVICE_URL: http://app:8080
+      LOGGER_LEVEL: ${LOGGER_LEVEL:-info}
+      LOGGER_FORMAT: ${LOGGER_FORMAT:-json}
+    volumes:
+      - ./configs:/app/configs:ro
+    restart: unless-stopped
+
+#  # Ollama (локальная LLM, опционально)
+#  ollama:
+#    image: ollama/ollama:latest
+#    container_name: pgc_brief_ollama
+#    ports:
+#      - "11434:11434"
+#    volumes:
+#      - ollama_data:/root/.ollama
+#    restart: unless-stopped
+#    profiles:
+#      - ollama
+
+volumes:
+  pg_data:
+  uploads_data:
+#  ollama_data:

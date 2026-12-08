@@ -1,0 +1,55 @@
+// @title           PGC Brief API
+// @version         1.0
+// @description     API для умного помощника конспектирования встреч
+// @host            localhost:8080
+// @BasePath        /api
+// @query.collection.format multi
+package main
+
+import (
+	"context"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"go.uber.org/zap"
+
+	"github.com/MartsinovichDanya/pgc_brief/internal/app"
+	"github.com/MartsinovichDanya/pgc_brief/internal/config"
+)
+
+func main() {
+	// Загрузка конфигурации
+	configPath := "configs/config.yaml"
+	if envPath, ok := os.LookupEnv("CONFIG_PATH"); ok {
+		configPath = envPath
+	}
+	cfg, err := config.Load(configPath)
+
+	if err != nil {
+		panic("failed to load config: " + err.Error())
+	}
+
+	// Создание приложения
+	application, err := app.NewApp(cfg)
+	if err != nil {
+		panic("failed to create application: " + err.Error())
+	}
+
+	// Запуск приложения
+	ctx := context.Background()
+	if err := application.Start(ctx); err != nil {
+		application.Logger.Error("failed to start application", zap.Error(err))
+		os.Exit(1)
+	}
+
+	// Ожидание сигнала завершения
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	sig := <-quit
+
+	application.Logger.Info("received shutdown signal", zap.String("signal", sig.String()))
+
+	// Graceful shutdown
+	application.Shutdown()
+}

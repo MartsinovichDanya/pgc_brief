@@ -1,0 +1,33 @@
+# Git
+.git
+.gitignore
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Бинарники
+bin/
+
+# Тесты
+coverage.out
+coverage.html
+*_test.go
+
+# Загрузки
+uploads/
+
+# Docker
+Dockerfile_app
+docker-compose.yml
+.dockerignore
+
+# Документация
+README.md
+PLAN.md
+
+# OS
+Thumbs.db
+.DS_Store

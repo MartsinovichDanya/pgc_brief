@@ -1,0 +1,63 @@
+# Пример конфигурации приложения pgc_brief
+
+server:
+  host: "localhost"
+  port: 8080
+
+database:
+  host: "localhost"
+  port: 5432
+  name: "pgc_brief"
+  user: "postgres"
+  password: "YOUR_PASSWORD_HERE"
+  sslmode: "disable"
+  max_open_conns: 25
+  max_idle_conns: 5
+  conn_max_lifetime: "5m"
+
+speech:
+  provider: "mock"  # mock | salutespeech | local
+  timeout: "60s"
+  mock:
+    transcription: "Это тестовая транскрипция встречи. Мы обсудили важные вопросы и приняли решения."
+    delay: "2s"
+  local:
+    engine: "whisper"  # whisper | vosk
+    model_path: "./models/whisper-base.bin"
+  salutespeech:
+    api_key: ""                                      # Authorization Key (Base64)
+    scope: "SALUTE_SPEECH_PERS"                      # SALUTE_SPEECH_PERS | SALUTE_SPEECH_CORP | SALUTE_SPEECH_B2B
+    base_url: "https://smartspeech.sber.ru/rest/v1"  # базовый URL SaluteSpeech REST API
+    ca_cert: ""                                      # путь к сертификату Минцифры, например "/app/certs/russian_trusted_root_ca_pem.crt"
+
+llm:
+  provider: "mock"  # mock | gigachat | ollama
+  timeout: "60s"
+  mock:
+    summary: "Краткая выжимка встречи..."
+    chat_response: "Ответ на вопрос..."
+  ollama:
+    base_url: "http://localhost:11434"
+    model: "llama3"
+  gigachat:
+    api_key: ""                                # Authorization Key (Base64)
+    scope: "GIGACHAT_API_PERS"                 # GIGACHAT_API_PERS | GIGACHAT_API_B2B | GIGACHAT_API_CORP
+    model: "GigaChat"                          # GigaChat | GigaChat-Pro | GigaChat-Max | GigaChat-2 ...
+    base_url: "https://api.giga.chat/v1"       # или https://gigachat.devices.sberbank.ru/api/v1
+    ca_cert: "./certs/russian_trusted_ca.pem"
+
+worker:
+  max_concurrent: 3
+  queue_size: 100
+
+logger:
+  level: "info"
+  format: "json"
+
+uploads:
+  path: "./uploads"
+  max_size_mb: 100
+
+telegram:
+  token: "YOUR_TELEGRAM_BOT_TOKEN"
+  service_url: "http://localhost:8080"
