@@ -54,12 +54,21 @@ func (c *DatabaseConfig) DSN() string {
 }
 
 // SpeechConfig — конфигурация speech-клиента
+// SpeechConfig — конфигурация speech-клиента
 type SpeechConfig struct {
-	Provider string        `mapstructure:"provider"`
-	APIKey   string        `mapstructure:"api_key"`
-	Timeout  time.Duration `mapstructure:"timeout"`
-	Mock     MockSpeech    `mapstructure:"mock"`
-	Local    LocalSpeech   `mapstructure:"local"`
+	Provider     string             `mapstructure:"provider"`
+	Timeout      time.Duration      `mapstructure:"timeout"`
+	Mock         MockSpeech         `mapstructure:"mock"`
+	Local        LocalSpeech        `mapstructure:"local"`
+	SaluteSpeech SaluteSpeechConfig `mapstructure:"salutespeech"`
+}
+
+// SaluteSpeechConfig — настройки SaluteSpeech-клиента
+type SaluteSpeechConfig struct {
+	APIKey  string `mapstructure:"api_key"`
+	Scope   string `mapstructure:"scope"`
+	BaseURL string `mapstructure:"base_url"`
+	CACert  string `mapstructure:"ca_cert"`
 }
 
 // MockSpeech — настройки mock speech-клиента
@@ -77,10 +86,19 @@ type LocalSpeech struct {
 // LLMConfig — конфигурация LLM-клиента
 type LLMConfig struct {
 	Provider string        `mapstructure:"provider"`
-	APIKey   string        `mapstructure:"api_key"`
 	Timeout  time.Duration `mapstructure:"timeout"`
 	Mock     MockLLM       `mapstructure:"mock"`
 	Ollama   OllamaLLM     `mapstructure:"ollama"`
+	GigaChat GigaChatLLM   `mapstructure:"gigachat"`
+}
+
+// GigaChatLLM — настройки GigaChat LLM-клиента
+type GigaChatLLM struct {
+	APIKey  string `mapstructure:"api_key"`
+	Scope   string `mapstructure:"scope"`
+	Model   string `mapstructure:"model"`
+	BaseURL string `mapstructure:"base_url"`
+	CACert  string `mapstructure:"ca_cert"`
 }
 
 // MockLLM — настройки mock LLM-клиента
@@ -126,9 +144,23 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("failed to bind env variables: %w", err)
 	}
 
-	// Сохраняем обратную совместимость с LOG_LEVEL наряду с LOGGER_LEVEL
-	if err := v.BindEnv("logger.level", "LOGGER_LEVEL", "LOG_LEVEL"); err != nil {
-		return nil, fmt.Errorf("failed to bind logger.level env: %w", err)
+	// Алиасы для совместимости с короткими ENV-переменными
+	envAliases := map[string][]string{
+		"logger.level":                 {"LOGGER_LEVEL", "LOG_LEVEL"},
+		"speech.salutespeech.api_key":  {"SPEECH_SALUTESPEECH_API_KEY", "SALUTESPEECH_API_KEY", "SPEECH_API_KEY"},
+		"speech.salutespeech.scope":    {"SPEECH_SALUTESPEECH_SCOPE", "SALUTESPEECH_SCOPE"},
+		"speech.salutespeech.base_url": {"SPEECH_SALUTESPEECH_BASE_URL", "SALUTESPEECH_BASE_URL"},
+		"speech.salutespeech.ca_cert":  {"SPEECH_SALUTESPEECH_CA_CERT", "SALUTESPEECH_CA_CERT"},
+		"llm.gigachat.api_key":         {"LLM_GIGACHAT_API_KEY", "GIGACHAT_API_KEY", "LLM_API_KEY"},
+		"llm.gigachat.scope":           {"LLM_GIGACHAT_SCOPE", "GIGACHAT_SCOPE"},
+		"llm.gigachat.model":           {"LLM_GIGACHAT_MODEL", "GIGACHAT_MODEL"},
+		"llm.gigachat.base_url":        {"LLM_GIGACHAT_BASE_URL", "GIGACHAT_BASE_URL"},
+		"llm.gigachat.ca_cert":         {"LLM_GIGACHAT_CA_CERT", "GIGACHAT_CA_CERT"},
+	}
+	for key, envs := range envAliases {
+		if err := v.BindEnv(append([]string{key}, envs...)...); err != nil {
+			return nil, fmt.Errorf("failed to bind %s env: %w", key, err)
+		}
 	}
 
 	if err := v.Unmarshal(&cfg); err != nil {

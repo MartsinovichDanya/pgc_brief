@@ -17,25 +17,34 @@ database:
 
 speech:
   provider: "mock"  # mock | salutespeech | local
-  api_key: "YOUR_SPEECH_API_KEY"
-  timeout: "30s"
+  timeout: "60s"
   mock:
-    transcription: "Тестовая транскрипция"
+    transcription: "Это тестовая транскрипция встречи. Мы обсудили важные вопросы и приняли решения."
     delay: "2s"
   local:
-    engine: "whisper"
+    engine: "whisper"  # whisper | vosk
     model_path: "./models/whisper-base.bin"
+  salutespeech:
+    api_key: ""                                      # Authorization Key (Base64)
+    scope: "SALUTE_SPEECH_PERS"                      # SALUTE_SPEECH_PERS | SALUTE_SPEECH_CORP | SALUTE_SPEECH_B2B
+    base_url: "https://smartspeech.sber.ru/rest/v1"  # базовый URL SaluteSpeech REST API
+    ca_cert: ""                                      # путь к сертификату Минцифры, например "/app/certs/russian_trusted_root_ca_pem.crt"
 
 llm:
   provider: "mock"  # mock | gigachat | ollama
-  api_key: "YOUR_LLM_API_KEY"
   timeout: "60s"
   mock:
-    summary: "Тестовая выжимка"
-    chat_response: "Тестовый ответ"
+    summary: "Краткая выжимка встречи..."
+    chat_response: "Ответ на вопрос..."
   ollama:
     base_url: "http://localhost:11434"
     model: "llama3"
+  gigachat:
+    api_key: ""                                # Authorization Key (Base64)
+    scope: "GIGACHAT_API_PERS"                 # GIGACHAT_API_PERS | GIGACHAT_API_B2B | GIGACHAT_API_CORP
+    model: "GigaChat"                          # GigaChat | GigaChat-Pro | GigaChat-Max | GigaChat-2 ...
+    base_url: "https://api.giga.chat/v1"       # или https://gigachat.devices.sberbank.ru/api/v1
+    ca_cert: "./certs/russian_trusted_ca.pem"
 
 worker:
   max_concurrent: 3
@@ -51,3 +60,4 @@ uploads:
 
 telegram:
   token: "YOUR_TELEGRAM_BOT_TOKEN"
+  service_url: "http://localhost:8080"

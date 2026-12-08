@@ -15,7 +15,13 @@ func NewClient(cfg *config.SpeechConfig) (Client, error) {
 	case "mock":
 		return mock.NewClient(cfg.Mock.Transcription, cfg.Mock.Delay), nil
 	case "salutespeech":
-		return salutespeech.NewClient(cfg.APIKey, cfg.Timeout)
+		return salutespeech.NewClient(
+			cfg.SaluteSpeech.APIKey,
+			cfg.SaluteSpeech.Scope,
+			cfg.SaluteSpeech.BaseURL,
+			cfg.SaluteSpeech.CACert,
+			cfg.Timeout,
+		)
 	case "local":
 		return local.NewClient(cfg.Local.Engine, cfg.Local.ModelPath)
 	default:
