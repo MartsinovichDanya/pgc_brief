@@ -13,11 +13,11 @@ Backend-сервис для загрузки, обработки, хранени
 └──────┬───────┘     └──────┬───────┘
        │                     │
        └──────────┬──────────┘
-                  │ HTTP API
+                  │ HTTP API (Bearer JWT)
                   ▼
 ┌─────────────────────────────────┐
 │         HTTP Server             │
-│     (chi router + handlers)     │
+│  (chi router + auth middleware) │
 └──────────────┬──────────────────┘
                │
                ▼
@@ -30,8 +30,8 @@ Backend-сервис для загрузки, обработки, хранени
        ▼               ▼
 ┌─────────────┐ ┌─────────────────┐
 │   Service   │ │  Worker Pool    │
-│   Layer     │ │ (goroutines +   │
-│             │ │   channels)     │
+│   Layer     │ │ (DB polling +   │
+│             │ │   goroutines)   │
 └──────┬──────┘ └────────┬────────┘
        │                 │
        ▼                 ▼
@@ -47,21 +47,23 @@ Backend-сервис для загрузки, обработки, хранени
 | Слой | Пакет | Ответственность |
 |------|-------|-----------------|
 | Интерфейс | `cmd/cli`, `cmd/bot` | Тонкие клиенты: CLI и Telegram-бот |
-| HTTP API | `internal/api/http` | REST endpoints, middleware |
+| HTTP API | `internal/api/http` | REST endpoints, JWT и logging/recovery middleware |
+| Аутентификация | `internal/auth` | Генерация и валидация HS256 JWT токенов |
 | HTTP-клиент | `internal/client/http` | Клиентская библиотека для CLI и бота |
 | Обработка команд | `internal/handler` | Command Dispatcher |
 | Бизнес-логика | `internal/service` | UserService, MeetingService, ProcessingService, ChatService |
 | Работа с БД | `internal/repository` | Интерфейсы + PostgreSQL-реализации (sqlx) и миграции |
 | Speech-клиент | `internal/speech` | Интерфейс + mock/salutespeech/local |
 | LLM-клиент | `internal/llm` | Интерфейс + mock/gigachat/ollama |
-| Фоновая обработка | `internal/worker` | Worker pool, graceful shutdown |
+| Фоновая обработка | `internal/worker` | Worker pool, поллер задач из PostgreSQL, graceful shutdown |
 | Конфигурация | `internal/config` | YAML + переменные окружения (viper), отдельный конфиг бота |
 
 ### Ключевые архитектурные решения
 
 - **Тонкие клиенты** — CLI и Telegram-бот взаимодействуют с системой только по HTTP API
+- **Аутентификация и модель доверия (JWT)** — защищённые эндпоинты принимают `Authorization: Bearer <JWT>`, `user_id` извлекается только из токена; CLI использует логин/пароль (`bcrypt`), Telegram-бот — сервисный секрет (`X-Bot-Secret`)
 - **Speech и LLM через интерфейсы** — бизнес-логика не зависит от конкретного API, замена через конфигурацию
-- **Worker pool на goroutines + channels** — идиоматичный Go, ограничение параллелизма без внешних очередей
+- **Надёжная очередь задач на PostgreSQL** — задачи сохраняются в БД и выбираются поллером через `FOR UPDATE SKIP LOCKED`, канал ограничивает параллелизм без риска потери задач при переполнении
 - **Command Dispatcher** — единая точка обработки команд
 - **sqlx вместо ORM** — полный контроль над SQL, высокая производительность
 - **Автоматические миграции** — встроены в код и применяются сервером при старте
@@ -101,6 +103,11 @@ server:
   host: 0.0.0.0
   port: 8080
 
+auth:
+  jwt_secret: "CHANGE_ME_TO_LONG_RANDOM_SECRET"
+  token_ttl: "24h"
+  bot_secret: "CHANGE_ME_TO_BOT_SERVICE_SECRET"
+
 uploads:
   path: ./uploads
   max_size_mb: 100
@@ -115,12 +122,25 @@ database:
 
 speech:
   provider: mock  # mock | salutespeech | local
+  timeout: "60s"
+  salutespeech:
+    api_key: ""
+    scope: "SALUTE_SPEECH_PERS"
+    base_url: "https://smartspeech.sber.ru/rest/v1"
+    ca_cert: ""
 
 llm:
   provider: mock  # mock | gigachat | ollama
+  timeout: "60s"
   ollama:
     base_url: "http://localhost:11434"
     model: "llama3"
+  gigachat:
+    api_key: ""
+    scope: "GIGACHAT_API_PERS"
+    model: "GigaChat"
+    base_url: "https://api.giga.chat/v1"
+    ca_cert: "./certs/russian_trusted_ca.pem"
 
 worker:
   max_concurrent: 4
@@ -135,8 +155,9 @@ logger:
 
 ```yaml
 telegram:
-  token: "YOUR_BOT_TOKEN"              # от @BotFather (или TELEGRAM_TOKEN в ENV)
-  service_url: "http://localhost:8080" # базовый URL сервера (или TELEGRAM_SERVICE_URL в ENV)
+  token: "YOUR_BOT_TOKEN"                        # от @BotFather (или TELEGRAM_TOKEN в ENV)
+  service_url: "http://localhost:8080"           # базовый URL сервера (или TELEGRAM_SERVICE_URL в ENV)
+  service_secret: "CHANGE_ME_TO_BOT_SERVICE_SECRET" # должен совпадать с auth.bot_secret на сервере
 
 logger:
   level: info
@@ -144,8 +165,8 @@ logger:
 ```
 
 Основные ENV-переменные (работает любое поле конфига в формате `SECTION_FIELD`):
-- Сервер: `SERVER_HOST`, `SERVER_PORT`, `UPLOADS_PATH`, `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, `DATABASE_PASSWORD`, `DATABASE_SSLMODE`, `SPEECH_API_KEY`, `LLM_API_KEY`, `LLM_OLLAMA_BASE_URL`, `LOGGER_LEVEL` (или `LOG_LEVEL`), `LOGGER_FORMAT`
-- Бот: `CONFIG_PATH` (по умолчанию `configs/config.yaml`; `""` для запуска только через ENV), `TELEGRAM_TOKEN`, `TELEGRAM_SERVICE_URL`, `LOGGER_LEVEL`, `LOGGER_FORMAT`
+- Сервер: `SERVER_HOST`, `SERVER_PORT`, `AUTH_JWT_SECRET` (или `JWT_SECRET`), `AUTH_BOT_SECRET` (или `BOT_SECRET`), `UPLOADS_PATH`, `UPLOADS_MAX_SIZE_MB`, `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, `DATABASE_PASSWORD`, `DATABASE_SSLMODE`, `SPEECH_PROVIDER`, `SPEECH_API_KEY` (или `SALUTESPEECH_API_KEY`), `LLM_PROVIDER`, `LLM_API_KEY` (или `GIGACHAT_API_KEY`), `LLM_OLLAMA_BASE_URL`, `LOGGER_LEVEL` (или `LOG_LEVEL`), `LOGGER_FORMAT`
+- Бот: `CONFIG_PATH` (по умолчанию `configs/config.yaml`; `""` для запуска только через ENV), `TELEGRAM_TOKEN`, `TELEGRAM_SERVICE_URL`, `TELEGRAM_SERVICE_SECRET` (или `AUTH_BOT_SECRET`), `LOGGER_LEVEL`, `LOGGER_FORMAT`
 
 ### 3. Запуск через Docker Compose (рекомендуемый способ)
 
@@ -194,19 +215,21 @@ CONFIG_PATH=configs/telegram.yaml ./bin/bot
 
 ## 💻 Инструкция по использованию CLI
 
-CLI работает как тонкий HTTP-клиент и сохраняет текущую сессию (полученный `UUID` пользователя и `API URL`) локально в `~/.pgc_brief/session.json`. Благодаря этому не нужно передавать `--user-id` в каждой команде.
+CLI работает как тонкий HTTP-клиент и сохраняет текущую сессию (`JWT`, `UUID` пользователя, логин и `API URL`) локально в `~/.pgc_brief/session.json`.
 
 ### Быстрый сценарий
 
 ```bash
-# 1. Один раз зарегистрироваться (UUID и URL сохранятся в ~/.pgc_brief/session.json)
-./bin/cli start danya --api-url http://localhost:8080
+# 1. Зарегистрироваться (или войти через login) — JWT и URL сохранятся в ~/.pgc_brief/session.json
+./bin/cli register danya --api-url http://localhost:8080
+# или для существующего пользователя:
+./bin/cli login danya
 
 # 2. Загрузить запись с названием и дождаться завершения обработки
 ./bin/cli load ./meeting.mp3 -t "Планерка команды" --wait
 
-# 3. Посмотреть список встреч
-./bin/cli list
+# 3. Посмотреть список встреч (поддерживаются --limit и --offset)
+./bin/cli list --limit 20 --offset 0
 
 # 4. Работать со встречей можно по названию, короткому ID (первые символы) или полному UUID
 ./bin/cli get "Планерка команды"
@@ -217,19 +240,21 @@ CLI работает как тонкий HTTP-клиент и сохраняет
 
 ### Глобальные флаги и ENV
 
-Приоритет определения пользователя и адреса сервера: **Флаг** → **ENV** → **Сессия (`~/.pgc_brief/session.json`)**.
+Приоритет определения токена и адреса сервера: **Флаг** → **ENV** → **Сессия (`~/.pgc_brief/session.json`)**.
 
-- `-u, --user-id <uuid>` (или ENV `PGC_BRIEF_USER_ID`) — переопределить активного пользователя
+- `--token <jwt>` (или ENV `PGC_BRIEF_TOKEN`) — передать JWT токен напрямую
 - `--api-url <url>` (или ENV `PGC_BRIEF_API_URL`, по умолчанию `http://localhost:8080`) — адрес HTTP API сервера
 
 ### Справочник команд CLI
 
 | Команда | Алиасы | Описание |
 |---------|--------|----------|
-| `start [external_id]` | — | Регистрация/вход и сохранение сессии локально |
-| `whoami` | — | Показать активного пользователя и `API URL` |
+| `register <username> [-p <password>]` | — | Регистрация пользователя с паролем и сохранение JWT сессии |
+| `login <username> [-p <password>]` | — | Вход по логину/паролю и сохранение JWT сессии |
+| `logout` | — | Удаление локальной сессии (`~/.pgc_brief/session.json`) |
+| `whoami` | — | Показать статус авторизации, пользователя и `API URL` |
 | `load <path> [-t <title>] [-w]` | — | Загрузка файла; `-t` задаёт название, `-w` (`--wait`) ждёт завершения |
-| `list` | `ls` | Список встреч (ID, название, статус, дата) |
+| `list [--limit N] [--offset M]` | `ls` | Список встреч с пагинацией (ID, название, статус, дата) |
 | `status <meeting>` | — | Статус обработки (по названию, префиксу ID или UUID) |
 | `get <meeting>` | — | Получить выжимку и полную транскрипцию встречи |
 | `rename <meeting> <new_title>` | — | Переименовать встречу |
@@ -243,16 +268,16 @@ CLI работает как тонкий HTTP-клиент и сохраняет
 
 ## 🤖 Инструкция по Telegram-боту
 
-Бот ориентирован на управление кнопками и работу с названиями встреч без копирования UUID.
+Бот ориентирован на управление кнопками и работу с названиями встреч без копирования UUID. Для взаимодействия с сервером бот подтверждает свою личность заголовком `X-Bot-Secret` и получает индивидуальный JWT для каждого Telegram-пользователя.
 
 ### Начало работы
 1. Откройте бота в Telegram и нажмите **Start** (`/start`).
 2. Бот автоматически зарегистрирует вас и покажет постоянное нижнее меню:
-    - **📋 Мои встречи** — интерактивный список встреч с пагинацией и статусами
-    - **📤 Загрузить запись** — подсказка по загрузке аудио/документов
-    - **🔍 Поиск** — поиск встреч по названию и тексту
-    - **💬 Спросить AI** — вопрос по всем вашим встречам
-    - **ℹ️ Помощь** — краткая справка
+   - **📋 Мои встречи** — интерактивный список встреч с серверной пагинацией и статусами
+   - **📤 Загрузить запись** — подсказка по загрузке аудио/документов
+   - **🔍 Поиск** — поиск встреч по названию и тексту
+   - **💬 Спросить AI** — вопрос по всем вашим встречам
+   - **ℹ️ Помощь** — краткая справка
 
 ### Загрузка и названия встреч
 - Отправьте **голосовое сообщение**, **аудиофайл** или **документ**.
@@ -268,7 +293,7 @@ CLI работает как тонкий HTTP-клиент и сохраняет
 - **🔄 Статус** — обновить текущий статус обработки
 - **✏️ Переименовать** — задать новое название (сохраняется на сервере в БД)
 - **🔁 Повторить** — перезапустить обработку при ошибке
-- **🗑 Удалить** — удалить встречу (с подтверждением)
+- **🗑 Удалить** — удалить встречу (с подтверждением, удаляет запись и файл)
 
 ### Быстрый чат и команды
 - Любое обычное текстовое сообщение (вне режимов поиска/переименования) сразу отправляется как вопрос к AI по вашим встречам.
@@ -283,6 +308,7 @@ users
 ├── id (UUID, PK)
 ├── external_id (TEXT)
 ├── source (TEXT) — "cli" | "telegram"
+├── password_hash (TEXT)
 └── created_at
 
 meetings
@@ -325,19 +351,24 @@ chat_messages
 
 ### Основные HTTP endpoints
 
-- `POST /api/users/start` — регистрация/получение пользователя
-- `POST /api/meetings/load` — загрузка файла (поддерживает опциональное поле `title`)
-- `GET /api/meetings` — список встреч пользователя
-- `GET /api/meetings/search` — поиск встреч
+**Публичные:**
+- `POST /api/auth/register` — регистрация CLI-пользователя с паролем и выдача JWT
+- `POST /api/auth/login` — вход CLI-пользователя по логину/паролю и выдача JWT
+- `POST /api/auth/telegram` — выдача JWT для Telegram-пользователя (требует заголовок `X-Bot-Secret`)
+- `GET /api/health` — проверка работоспособности
+
+**Защищённые (требуют заголовок `Authorization: Bearer <JWT>`):**
+- `POST /api/meetings/load` — загрузка файла (поддерживает опциональное поле `title`, ограничение `uploads.max_size_mb`)
+- `GET /api/meetings?limit=20&offset=0` — список встреч пользователя с пагинацией
+- `GET /api/meetings/search?query=...` — поиск встреч
 - `GET /api/meetings/{id}` — информация о встрече
-- `PATCH /api/meetings/{id}` — переименование встречи (`{user_id, title}`)
+- `PATCH /api/meetings/{id}` — переименование встречи (`{title}`)
 - `GET /api/meetings/{id}/status` — статус обработки
 - `GET /api/meetings/{id}/transcription` — полная информация (встреча + транскрипция + выжимка)
 - `GET /api/meetings/{id}/export` — экспорт в `.txt`
 - `POST /api/meetings/{id}/retry` — повторная обработка
-- `DELETE /api/meetings/{id}` — удаление встречи
+- `DELETE /api/meetings/{id}` — удаление встречи и связанного файла
 - `POST /api/chat` — вопрос к LLM
-- `GET /api/health` — проверка работоспособности
 
 ## 🧪 Тестирование
 
@@ -363,19 +394,19 @@ go tool cover -html coverage.out -o coverage.html
 
 ### Speech-клиент
 
-| Провайдер | Конфиг | Статус |
-|-----------|--------|--------|
-| `mock` | `speech.provider: mock` | ✅ Рабочий |
-| `salutespeech` | `speech.provider: salutespeech` | 🔸 Заготовка |
-| `local` (Whisper/Vosk) | `speech.provider: local` | 🔸 Заготовка |
+| Провайдер | Конфиг | Возможности / параметры | Статус |
+|-----------|--------|-------------------------|--------|
+| `mock` | `speech.provider: mock` | Тестовая заглушка (`transcription`, `delay`) | ✅ Рабочий |
+| `salutespeech` | `speech.provider: salutespeech` | Интеграция с SaluteSpeech REST API (`api_key`, `scope`, `base_url`, `ca_cert`) | ✅ Рабочий |
+| `local` (Whisper/Vosk) | `speech.provider: local` | Локальное распознавание речи | 🔸 Заготовка |
 
 ### LLM-клиент
 
-| Провайдер | Конфиг | Статус |
-|-----------|--------|--------|
-| `mock` | `llm.provider: mock` | ✅ Рабочий |
-| `ollama` | `llm.provider: ollama` | ✅ Рабочий |
-| `gigachat` | `llm.provider: gigachat` | 🔸 Заготовка |
+| Провайдер | Конфиг | Возможности / параметры | Статус |
+|-----------|--------|-------------------------|--------|
+| `mock` | `llm.provider: mock` | Тестовая заглушка (`summary`, `chat_response`) | ✅ Рабочий |
+| `ollama` | `llm.provider: ollama` | Локальные модели через Ollama (`base_url`, `model`) | ✅ Рабочий |
+| `gigachat` | `llm.provider: gigachat` | Интеграция с GigaChat API (`api_key`, `scope`, `model`, `base_url`, `ca_cert`) | ✅ Рабочий |
 
 Переключение через `configs/config.yaml` или переменные окружения без изменения кода.
 
@@ -388,12 +419,13 @@ pgc_brief/
 │   ├── cli/            — CLI-утилита (тонкий клиент)
 │   └── bot/            — Telegram-бот (тонкий клиент)
 ├── internal/
-│   ├── api/http/       — REST API (chi)
+│   ├── api/http/       — REST API (chi), JWT middleware
 │   ├── app/            — Dependency injection
+│   ├── auth/           — Генерация и проверка JWT
 │   ├── bot/            — Telegram-бот (telebot.v3)
 │   ├── client/http/    — HTTP клиент
 │   ├── config/         — Конфигурация (config.go + telegram.go, viper)
-│   ├── domain/         — Доменные модели
+│   ├── domain/         — Доменные модели и ошибки
 │   ├── handler/        — Command dispatcher
 │   ├── llm/            — LLM-клиенты (mock/ollama/gigachat)
 │   ├── logger/         — Zap + маскирование секретов
@@ -401,7 +433,7 @@ pgc_brief/
 │   │   └── postgres/   — Репозитории (sqlx + PostgreSQL) и SQL-миграции (goose)
 │   ├── service/        — Бизнес-логика
 │   ├── speech/         — Speech-клиенты (mock/salutespeech/local)
-│   └── worker/         — Worker pool
+│   └── worker/         — Worker pool и поллер задач
 ├── configs/            — Конфигурация (config.yaml, telegram.yaml)
 ├── Dockerfile_app      — Образ сервера
 ├── Dockerfile_bot      — Образ Telegram-бота
@@ -411,25 +443,26 @@ pgc_brief/
 
 ## 🔒 Безопасность
 
+- Аутентификация по HS256 JWT (`Authorization: Bearer <token>`); `user_id` берётся только из валидированного токена
+- CLI-пароли хешируются с помощью `bcrypt`; Telegram-бот авторизуется по сервисному секрету `X-Bot-Secret`
 - Все запросы фильтруются по `user_id` — пользователь видит только свои встречи
 - Проверка прав доступа на уровне сервиса и репозитория
+- Внутренние технические ошибки логируются на сервере и не утекают в HTTP-ответы клиенту
 - Непривилегированный пользователь (`appuser`) в Docker-контейнерах
 - Интеграционные тесты на разграничение данных
 - Секреты маскируются в логах
 
 ## ⚡ Асинхронная обработка
 
-- Worker pool с ограничением параллелизма (`worker.max_concurrent`)
-- Канал задач с буфером (`worker.queue_size`)
-- Graceful shutdown с ожиданием завершения задач
-- Восстановление незавершённых задач после перезапуска
+- PostgreSQL используется как постоянный источник задач (`FOR UPDATE SKIP LOCKED`) + мгновенное пробуждение поллера через `Notify()`
+- Канал задач с буфером (`worker.queue_size`) и пул воркеров (`worker.max_concurrent`) ограничивают параллелизм без потери задач при пиковой нагрузке
+- Уникальный partial index в БД гарантирует не более одной активной задачи на встречу
+- Двухэтапный graceful shutdown с ожиданием завершения текущих задач в пределах тайм-аута
+- Восстановление задач из всех нетерминальных состояний (`created`, `processing`, `transcribed`, `summarized`) после перезапуска
 - Статусы: `created` → `processing` → `transcribed` → `summarized` → `completed` / `failed`
 
 ## 📝 Направления развития
 
-- Реальная интеграция с SaluteSpeech API (при наличии доступа)
-- Реальная интеграция с GigaChat API (при наличии доступа)
 - Локальное распознавание речи (Whisper/Vosk)
-- Аутентификация и авторизация (JWT)
 - Rate limiting для API
 - Метрики и tracing (Prometheus, Jaeger)
