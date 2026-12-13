@@ -23,7 +23,7 @@ func NewClient(cfg *config.SpeechConfig) (Client, error) {
 			cfg.Timeout,
 		)
 	case "local":
-		return local.NewClient(cfg.Local.Engine, cfg.Local.ModelPath)
+		return local.NewClient(cfg.Local.BaseURL, cfg.Timeout)
 	default:
 		return nil, fmt.Errorf("unknown speech provider: %s", cfg.Provider)
 	}

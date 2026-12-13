@@ -27,8 +27,7 @@ speech:
     transcription: "Это тестовая транскрипция встречи. Мы обсудили важные вопросы и приняли решения."
     delay: "2s"
   local:
-    engine: "whisper"  # whisper | vosk
-    model_path: "./models/whisper-base.bin"
+    base_url: "http://127.0.0.1:8080"                # Whisper cpp server address
   salutespeech:
     api_key: ""                                      # Authorization Key (Base64)
     scope: "SALUTE_SPEECH_PERS"                      # SALUTE_SPEECH_PERS | SALUTE_SPEECH_CORP | SALUTE_SPEECH_B2B
