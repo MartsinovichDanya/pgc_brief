@@ -65,44 +65,20 @@ func (tx *MeetingTaskTx) CreateMeetingWithTask(ctx context.Context, meeting *dom
 	return nil
 }
 
-// DeleteMeetingCascade атомарно удаляет встречу и все связанные данные.
+// DeleteMeetingCascade удаляет встречу с проверкой владельца; связанные таблицы очищаются внешними ключами БД.
 func (tx *MeetingTaskTx) DeleteMeetingCascade(ctx context.Context, meetingID, userID string) error {
-	sqlxTx, err := tx.db.BeginTxx(ctx, nil)
+	query := `DELETE FROM meetings WHERE id = $1 AND user_id = $2`
+	result, err := tx.db.ExecContext(ctx, query, meetingID, userID)
 	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
+		return fmt.Errorf("failed to delete meeting: %w", err)
 	}
-	defer func() {
-		if err != nil {
-			_ = sqlxTx.Rollback()
-		}
-	}()
 
-	// Проверяем, что встреча принадлежит пользователю
-	checkQuery := `SELECT id FROM meetings WHERE id = $1 AND user_id = $2`
-	var meetingExists string
-	err = sqlxTx.GetContext(ctx, &meetingExists, checkQuery, meetingID, userID)
+	rows, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("meeting not found or access denied: %w", err)
+		return fmt.Errorf("failed to get rows affected: %w", err)
 	}
-
-	// Удаляем связанные данные (каскадно через foreign key, но явно для надёжности)
-	deleteQueries := []string{
-		`DELETE FROM chat_messages WHERE meeting_id = $1`,
-		`DELETE FROM summaries WHERE meeting_id = $1`,
-		`DELETE FROM transcriptions WHERE meeting_id = $1`,
-		`DELETE FROM processing_tasks WHERE meeting_id = $1`,
-		`DELETE FROM meetings WHERE id = $1`,
-	}
-
-	for _, query := range deleteQueries {
-		_, err = sqlxTx.ExecContext(ctx, query, meetingID)
-		if err != nil {
-			return fmt.Errorf("failed to delete related data: %w", err)
-		}
-	}
-
-	if err = sqlxTx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit transaction: %w", err)
+	if rows == 0 {
+		return domain.ErrNotFound
 	}
 
 	return nil
