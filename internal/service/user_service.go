@@ -88,29 +88,21 @@ func (s *UserService) AuthenticateCLIUser(ctx context.Context, username, passwor
 	return user, nil
 }
 
-// GetOrCreateUser возвращает существующего пользователя или создаёт нового (для доверенных источников, например Telegram-бота).
+// GetOrCreateUser атомарно возвращает существующего пользователя или создаёт нового (для доверенных источников).
 func (s *UserService) GetOrCreateUser(ctx context.Context, externalID, source string) (*domain.User, error) {
-	user, err := s.userRepo.GetByExternalID(ctx, externalID, source)
-	if err == nil {
-		return user, nil
+	candidate := &domain.User{
+		ID:         uuid.New().String(),
+		ExternalID: externalID,
+		Source:     source,
+		CreatedAt:  time.Now(),
 	}
 
-	if errors.Is(err, domain.ErrNotFound) {
-		newUser := &domain.User{
-			ID:         uuid.New().String(),
-			ExternalID: externalID,
-			Source:     source,
-			CreatedAt:  time.Now(),
-		}
-
-		if createErr := s.userRepo.Create(ctx, newUser); createErr != nil {
-			return nil, fmt.Errorf("failed to create user: %w", createErr)
-		}
-
-		return newUser, nil
+	user, err := s.userRepo.GetOrCreate(ctx, candidate)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get or create user: %w", err)
 	}
 
-	return nil, fmt.Errorf("failed to get user by external_id: %w", err)
+	return user, nil
 }
 
 // GetUserByID возвращает пользователя по ID.

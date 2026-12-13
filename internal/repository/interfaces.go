@@ -9,6 +9,7 @@ import (
 // UserRepository описывает операции с пользователями.
 type UserRepository interface {
 	Create(ctx context.Context, user *domain.User) error
+	GetOrCreate(ctx context.Context, user *domain.User) (*domain.User, error)
 	GetByExternalID(ctx context.Context, externalID, source string) (*domain.User, error)
 	GetByID(ctx context.Context, id string) (*domain.User, error)
 }

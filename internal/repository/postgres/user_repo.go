@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
 )
+
+const pgUniqueViolationCode = "23505"
 
 // UserRepo — реализация UserRepository для PostgreSQL.
 type UserRepo struct {
@@ -33,9 +36,45 @@ func (r *UserRepo) Create(ctx context.Context, user *domain.User) error {
 	`
 	_, err := r.db.ExecContext(ctx, query, user.ID, user.ExternalID, user.Source, user.PasswordHash, user.CreatedAt)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolationCode {
+			return domain.ErrAlreadyExists
+		}
 		return fmt.Errorf("failed to create user: %w", err)
 	}
 	return nil
+}
+
+// GetOrCreate атомарно создаёт пользователя или возвращает уже существующего с тем же external_id и source.
+func (r *UserRepo) GetOrCreate(ctx context.Context, user *domain.User) (*domain.User, error) {
+	if user == nil {
+		return nil, fmt.Errorf("user must not be nil")
+	}
+
+	insertQuery := `
+		INSERT INTO users (id, external_id, source, password_hash, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (external_id, source) DO NOTHING
+		RETURNING id, external_id, source, password_hash, created_at
+	`
+
+	var created domain.User
+	err := r.db.GetContext(ctx, &created, insertQuery,
+		user.ID, user.ExternalID, user.Source, user.PasswordHash, user.CreatedAt,
+	)
+	if err == nil {
+		return &created, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("failed to insert or get user: %w", err)
+	}
+
+	// Конфликт по (external_id, source): пользователь уже существует, читаем его свежим запросом.
+	existing, getErr := r.GetByExternalID(ctx, user.ExternalID, user.Source)
+	if getErr != nil {
+		return nil, fmt.Errorf("failed to get existing user after conflict: %w", getErr)
+	}
+	return existing, nil
 }
 
 // GetByExternalID находит пользователя по внешнему ID и источнику.

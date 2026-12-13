@@ -22,6 +22,14 @@ func (m *MockUserRepository) Create(ctx context.Context, user *domain.User) erro
 	return args.Error(0)
 }
 
+func (m *MockUserRepository) GetOrCreate(ctx context.Context, user *domain.User) (*domain.User, error) {
+	args := m.Called(ctx, user)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*domain.User), args.Error(1)
+}
+
 func (m *MockUserRepository) GetByExternalID(ctx context.Context, externalID, source string) (*domain.User, error) {
 	args := m.Called(ctx, externalID, source)
 	if args.Get(0) == nil {
@@ -46,13 +54,19 @@ func TestUserService_GetOrCreateUser_NewUser(t *testing.T) {
 	externalID := "tg_123"
 	source := domain.UserSourceTelegram
 
-	mockRepo.On("GetByExternalID", ctx, externalID, source).Return(nil, domain.ErrNotFound)
-	mockRepo.On("Create", ctx, mock.AnythingOfType("*domain.User")).Return(nil)
+	mockRepo.On("GetOrCreate", ctx, mock.MatchedBy(func(u *domain.User) bool {
+		return u != nil && u.ID != "" && u.ExternalID == externalID && u.Source == source
+	})).Return(&domain.User{
+		ID:         "new-uuid",
+		ExternalID: externalID,
+		Source:     source,
+	}, nil)
 
 	user, err := service.GetOrCreateUser(ctx, externalID, source)
 
 	assert.NoError(t, err)
 	assert.NotNil(t, user)
+	assert.Equal(t, "new-uuid", user.ID)
 	assert.Equal(t, externalID, user.ExternalID)
 	assert.Equal(t, source, user.Source)
 	mockRepo.AssertExpectations(t)
@@ -72,7 +86,7 @@ func TestUserService_GetOrCreateUser_ExistingUser(t *testing.T) {
 		Source:     source,
 	}
 
-	mockRepo.On("GetByExternalID", ctx, externalID, source).Return(existingUser, nil)
+	mockRepo.On("GetOrCreate", ctx, mock.AnythingOfType("*domain.User")).Return(existingUser, nil)
 
 	user, err := service.GetOrCreateUser(ctx, externalID, source)
 

@@ -3,8 +3,11 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
@@ -98,4 +101,45 @@ func TestUserRepo_GetByExternalID_NotFound(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, found)
 	assert.ErrorIs(t, err, domain.ErrNotFound)
+}
+
+func TestUserRepo_GetOrCreate_Concurrent(t *testing.T) {
+	repo, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	const workers = 5
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	ids := make([]string, workers)
+	errs := make([]error, workers)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+
+			u, err := repo.GetOrCreate(ctx, &domain.User{
+				ID:         uuid.New().String(),
+				ExternalID: "tg_concurrent",
+				Source:     domain.UserSourceTelegram,
+				CreatedAt:  time.Now(),
+			})
+			errs[idx] = err
+			if u != nil {
+				ids[idx] = u.ID
+			}
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+
+	for i := 0; i < workers; i++ {
+		require.NoError(t, errs[i])
+		assert.NotEmpty(t, ids[i])
+		assert.Equal(t, ids[0], ids[i])
+	}
 }
