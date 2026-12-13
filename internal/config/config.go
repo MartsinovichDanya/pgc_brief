@@ -85,10 +85,9 @@ type MockSpeech struct {
 	Delay         time.Duration `mapstructure:"delay"`
 }
 
-// LocalSpeech — настройки локального speech-клиента
+// LocalSpeech — настройки локального speech-клиента (whisper.cpp server)
 type LocalSpeech struct {
-	Engine    string `mapstructure:"engine"`
-	ModelPath string `mapstructure:"model_path"`
+	BaseURL string `mapstructure:"base_url"`
 }
 
 // LLMConfig — конфигурация LLM-клиента
