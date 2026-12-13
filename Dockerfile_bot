@@ -22,7 +22,6 @@ RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 WORKDIR /app
 
 COPY --from=builder /app/bin/bot ./bin/bot
-COPY --from=builder /app/configs/ ./configs/
 
 RUN chown -R appuser:appgroup /app
 

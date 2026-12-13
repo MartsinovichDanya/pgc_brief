@@ -8,7 +8,8 @@ import (
 
 // UserRepository описывает операции с пользователями.
 type UserRepository interface {
-	Create(ctx context.Context, user domain.User) error
+	Create(ctx context.Context, user *domain.User) error
+	GetOrCreate(ctx context.Context, user *domain.User) (*domain.User, error)
 	GetByExternalID(ctx context.Context, externalID, source string) (*domain.User, error)
 	GetByID(ctx context.Context, id string) (*domain.User, error)
 }
@@ -33,6 +34,15 @@ type TaskRepository interface {
 	GetByID(ctx context.Context, id string) (*domain.ProcessingTask, error)
 	UpdateStatus(ctx context.Context, id string, status domain.TaskStatus, errMsg string) error
 	GetByStatus(ctx context.Context, status domain.TaskStatus) ([]domain.ProcessingTask, error)
+	ClaimPending(ctx context.Context, limit int) ([]domain.ProcessingTask, error)
+}
+
+// MeetingTaskTxRepository описывает транзакционные операции со встречами и задачами.
+type MeetingTaskTxRepository interface {
+	CreateMeetingWithTask(ctx context.Context, meeting *domain.Meeting, task *domain.ProcessingTask) error
+	DeleteMeetingCascade(ctx context.Context, meetingID, userID string) error
+	UpdateStatuses(ctx context.Context, taskID, meetingID string, status domain.TaskStatus, errMsg string) error
+	RetryMeetingTx(ctx context.Context, userID, meetingID string, newTask *domain.ProcessingTask) error
 }
 
 // TranscriptionRepository описывает операции с транскрипциями.

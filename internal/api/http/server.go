@@ -2,7 +2,9 @@ package http
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 
 	// for swagger
 	_ "github.com/MartsinovichDanya/pgc_brief/docs"
+	"github.com/MartsinovichDanya/pgc_brief/internal/auth"
 	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
 )
 
@@ -24,7 +27,16 @@ type Server struct {
 }
 
 // NewServer создаёт новый HTTP сервер.
-func NewServer(host string, port int, dispatcher *handler.Dispatcher, logger *zap.Logger, uploadsDir string) *Server {
+func NewServer(
+	host string,
+	port int,
+	dispatcher *handler.Dispatcher,
+	logger *zap.Logger,
+	tokenManager *auth.TokenManager,
+	botSecret string,
+	uploadsDir string,
+	maxUploadSizeMB int,
+) *Server {
 	s := &Server{
 		router: chi.NewRouter(),
 		logger: logger,
@@ -37,7 +49,7 @@ func NewServer(host string, port int, dispatcher *handler.Dispatcher, logger *za
 	s.router.Use(chimiddleware.Timeout(60 * time.Second))
 
 	// Регистрация маршрутов
-	s.registerRoutes(dispatcher, uploadsDir)
+	s.registerRoutes(dispatcher, tokenManager, botSecret, uploadsDir, maxUploadSizeMB)
 
 	// HTTP сервер
 	s.httpServer = &http.Server{
@@ -51,13 +63,31 @@ func NewServer(host string, port int, dispatcher *handler.Dispatcher, logger *za
 	return s
 }
 
-// Start запускает HTTP сервер.
-func (s *Server) Start() error {
-	s.logger.Info("starting HTTP server", zap.String("addr", s.httpServer.Addr))
-	if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+// Listen открывает TCP-сокет для HTTP сервера.
+func (s *Server) Listen() (net.Listener, error) {
+	ln, err := net.Listen("tcp", s.httpServer.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("HTTP server listen %s: %w", s.httpServer.Addr, err)
+	}
+	return ln, nil
+}
+
+// Serve запускает обработку запросов на открытом listener.
+func (s *Server) Serve(ln net.Listener) error {
+	s.logger.Info("starting HTTP server", zap.String("addr", ln.Addr().String()))
+	if err := s.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("HTTP server error: %w", err)
 	}
 	return nil
+}
+
+// Start запускает HTTP сервер (блокирующий вызов).
+func (s *Server) Start() error {
+	ln, err := s.Listen()
+	if err != nil {
+		return err
+	}
+	return s.Serve(ln)
 }
 
 // Shutdown корректно завершает работу HTTP сервера.
@@ -70,32 +100,43 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // registerRoutes регистрирует все маршруты API.
-func (s *Server) registerRoutes(dispatcher *handler.Dispatcher, uploadsDir string) {
-	h := NewHandlers(dispatcher, s.logger, uploadsDir)
+func (s *Server) registerRoutes(
+	dispatcher *handler.Dispatcher,
+	tokenManager *auth.TokenManager,
+	botSecret string,
+	uploadsDir string,
+	maxUploadSizeMB int,
+) {
+	h := NewHandlers(dispatcher, s.logger, tokenManager, botSecret, uploadsDir, maxUploadSizeMB)
 
 	// Swagger UI
 	s.router.Get("/swagger/*", httpSwagger.Handler(httpSwagger.URL("/swagger/doc.json")))
 
 	s.router.Route("/api", func(r chi.Router) {
-		// Пользователи
-		r.Post("/users/start", h.HandleStart)
-
-		// Встречи
-		r.Post("/meetings/load", h.HandleLoad)
-		r.Get("/meetings", h.HandleList)
-		r.Get("/meetings/search", h.HandleSearch)
-		r.Get("/meetings/{id}", h.HandleGet)
-		r.Get("/meetings/{id}/status", h.HandleStatus)
-		r.Get("/meetings/{id}/transcription", h.HandleGetTranscription)
-		r.Get("/meetings/{id}/export", h.HandleExport)
-		r.Post("/meetings/{id}/retry", h.HandleRetry)
-		r.Delete("/meetings/{id}", h.HandleDelete)
-		r.Patch("/meetings/{id}", h.HandleRename)
-
-		// Чат
-		r.Post("/chat", h.HandleChat)
-
-		// Health check
+		// Публичные маршруты
 		r.Get("/health", h.HandleHealth)
+		r.Post("/auth/register", h.HandleRegister)
+		r.Post("/auth/login", h.HandleLogin)
+		r.Post("/auth/telegram", h.HandleTelegramAuth)
+
+		// Защищённые маршруты (требуют валидный Bearer JWT)
+		r.Group(func(protected chi.Router) {
+			protected.Use(authMiddleware(tokenManager, s.logger))
+
+			// Встречи
+			protected.Post("/meetings/load", h.HandleLoad)
+			protected.Get("/meetings", h.HandleList)
+			protected.Get("/meetings/search", h.HandleSearch)
+			protected.Get("/meetings/{id}", h.HandleGet)
+			protected.Get("/meetings/{id}/status", h.HandleStatus)
+			protected.Get("/meetings/{id}/transcription", h.HandleGetTranscription)
+			protected.Get("/meetings/{id}/export", h.HandleExport)
+			protected.Post("/meetings/{id}/retry", h.HandleRetry)
+			protected.Delete("/meetings/{id}", h.HandleDelete)
+			protected.Patch("/meetings/{id}", h.HandleRename)
+
+			// Чат
+			protected.Post("/chat", h.HandleChat)
+		})
 	})
 }

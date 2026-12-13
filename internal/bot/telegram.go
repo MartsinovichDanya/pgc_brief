@@ -56,6 +56,12 @@ type userState struct {
 	targetMeetingID string
 }
 
+type cachedToken struct {
+	token     string
+	userID    string
+	expiresAt time.Time
+}
+
 // TelegramBot — Telegram-бот для взаимодействия с системой.
 type TelegramBot struct {
 	bot        *tele.Bot
@@ -66,10 +72,13 @@ type TelegramBot struct {
 
 	mu     sync.RWMutex
 	states map[int64]userState
+
+	tokenMu    sync.RWMutex
+	userTokens map[int64]cachedToken
 }
 
 // NewTelegramBot создаёт новый Telegram-бот.
-func NewTelegramBot(token, apiURL string, logger *zap.Logger) (*TelegramBot, error) {
+func NewTelegramBot(token, apiURL, serviceSecret string, logger *zap.Logger) (*TelegramBot, error) {
 	pref := tele.Settings{
 		Token:  token,
 		Poller: &tele.LongPoller{Timeout: 10 * time.Second},
@@ -87,7 +96,7 @@ func NewTelegramBot(token, apiURL string, logger *zap.Logger) (*TelegramBot, err
 		menu.Row(menu.Text(menuBtnHelp)),
 	)
 
-	httpCl := httpclient.NewClient(apiURL, 60*time.Second)
+	httpCl := httpclient.NewClient(apiURL, 60*time.Second).WithBotSecret(serviceSecret)
 
 	return &TelegramBot{
 		bot:        b,
@@ -95,6 +104,7 @@ func NewTelegramBot(token, apiURL string, logger *zap.Logger) (*TelegramBot, err
 		logger:     logger,
 		mainMenu:   menu,
 		states:     make(map[int64]userState),
+		userTokens: make(map[int64]cachedToken),
 	}, nil
 }
 
@@ -125,13 +135,35 @@ func (tb *TelegramBot) registerCommands() {
 	}
 }
 
-func (tb *TelegramBot) getUserUUID(ctx context.Context, telegramID int64) (string, error) {
-	externalID := fmt.Sprintf("tg_%d", telegramID)
-	user, err := tb.httpClient.Start(ctx, externalID, "telegram")
-	if err != nil {
-		return "", fmt.Errorf("failed to get or create user: %w", err)
+func (tb *TelegramBot) getAuthClient(ctx context.Context, telegramID int64) (*httpclient.Client, string, error) {
+	tb.tokenMu.RLock()
+	cached, ok := tb.userTokens[telegramID]
+	tb.tokenMu.RUnlock()
+
+	if ok && time.Now().UTC().Add(time.Minute).Before(cached.expiresAt) {
+		return tb.httpClient.WithToken(cached.token), cached.userID, nil
 	}
-	return user.ID, nil
+
+	externalID := fmt.Sprintf("tg_%d", telegramID)
+	authResp, err := tb.httpClient.AuthTelegram(ctx, externalID)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to authenticate telegram user: %w", err)
+	}
+
+	var userID string
+	if authResp.User != nil {
+		userID = authResp.User.ID
+	}
+
+	tb.tokenMu.Lock()
+	tb.userTokens[telegramID] = cachedToken{
+		token:     authResp.Token,
+		userID:    userID,
+		expiresAt: authResp.ExpiresAt,
+	}
+	tb.tokenMu.Unlock()
+
+	return tb.httpClient.WithToken(authResp.Token), userID, nil
 }
 
 func (tb *TelegramBot) registerHandlers() {
@@ -208,7 +240,7 @@ func (tb *TelegramBot) handleStart(c tele.Context) error {
 	tb.clearState(c.Sender().ID)
 
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	_, userID, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
 		tb.logger.Error("failed to start user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации. Попробуйте позже.")
@@ -346,13 +378,13 @@ func (tb *TelegramBot) handleCallbackSummary(c tele.Context) error {
 	meetingID := c.Callback().Data
 
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	result, getErr := tb.httpClient.GetFull(ctx, userID, meetingID)
+	result, getErr := client.GetFull(ctx, meetingID)
 	if getErr != nil {
 		tb.logger.Error("failed to get meeting summary", zap.Error(getErr))
 		return c.Send("❌ Не удалось получить выжимку встречи.")
@@ -371,13 +403,13 @@ func (tb *TelegramBot) handleCallbackTranscript(c tele.Context) error {
 	meetingID := c.Callback().Data
 
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	result, getErr := tb.httpClient.GetFull(ctx, userID, meetingID)
+	result, getErr := client.GetFull(ctx, meetingID)
 	if getErr != nil {
 		tb.logger.Error("failed to get meeting transcript", zap.Error(getErr))
 		return c.Send("❌ Не удалось получить транскрипцию встречи.")
@@ -397,8 +429,8 @@ func (tb *TelegramBot) handleCallbackAskMeeting(c tele.Context) error {
 
 	ctx := context.Background()
 	title := "выбранной встрече"
-	if userID, err := tb.getUserUUID(ctx, c.Sender().ID); err == nil {
-		if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+	if client, _, err := tb.getAuthClient(ctx, c.Sender().ID); err == nil {
+		if m, getErr := client.Get(ctx, meetingID); getErr == nil {
 			title = "встрече «" + meetingTitle(m) + "»"
 		}
 	}
@@ -417,8 +449,8 @@ func (tb *TelegramBot) handleCallbackRename(c tele.Context) error {
 
 	ctx := context.Background()
 	title := "выбранной встречи"
-	if userID, err := tb.getUserUUID(ctx, c.Sender().ID); err == nil {
-		if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+	if client, _, err := tb.getAuthClient(ctx, c.Sender().ID); err == nil {
+		if m, getErr := client.Get(ctx, meetingID); getErr == nil {
 			title = "«" + meetingTitle(m) + "»"
 		}
 	}
@@ -442,8 +474,8 @@ func (tb *TelegramBot) handleCallbackDeleteAsk(c tele.Context) error {
 
 	ctx := context.Background()
 	title := "эту встречу"
-	if userID, err := tb.getUserUUID(ctx, c.Sender().ID); err == nil {
-		if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+	if client, _, err := tb.getAuthClient(ctx, c.Sender().ID); err == nil {
+		if m, getErr := client.Get(ctx, meetingID); getErr == nil {
 			title = "«" + meetingTitle(m) + "»"
 		}
 	}
@@ -475,19 +507,23 @@ func (tb *TelegramBot) handleCallbackCancelState(c tele.Context) error {
 
 func (tb *TelegramBot) renderMeetingsPage(c tele.Context, page int, edit bool) error {
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	meetings, total, listErr := tb.httpClient.List(ctx, userID)
+	if page < 0 {
+		page = 0
+	}
+
+	meetings, total, listErr := client.List(ctx, meetingsPerPage, page*meetingsPerPage)
 	if listErr != nil {
 		tb.logger.Error("failed to list meetings", zap.Error(listErr))
 		return c.Send("❌ Ошибка получения списка встреч.")
 	}
 
-	if len(meetings) == 0 {
+	if total == 0 {
 		msg := "📭 У вас пока нет встреч.\n\nОтправьте голосовое сообщение или аудиофайл, чтобы создать первую встречу."
 		if edit {
 			return tb.sendOrEdit(c, msg)
@@ -495,25 +531,21 @@ func (tb *TelegramBot) renderMeetingsPage(c tele.Context, page int, edit bool) e
 		return c.Send(msg, tb.mainMenu)
 	}
 
-	totalPages := (len(meetings) + meetingsPerPage - 1) / meetingsPerPage
+	totalPages := (total + meetingsPerPage - 1) / meetingsPerPage
 	if page >= totalPages {
 		page = totalPages - 1
-	}
-	if page < 0 {
-		page = 0
-	}
-
-	start := page * meetingsPerPage
-	end := start + meetingsPerPage
-	if end > len(meetings) {
-		end = len(meetings)
+		meetings, total, listErr = client.List(ctx, meetingsPerPage, page*meetingsPerPage)
+		if listErr != nil {
+			tb.logger.Error("failed to list meetings", zap.Error(listErr))
+			return c.Send("❌ Ошибка получения списка встреч.")
+		}
 	}
 
 	markup := &tele.ReplyMarkup{}
 	var rows []tele.Row
 
-	for i := range meetings[start:end] {
-		m := meetings[start+i]
+	for i := range meetings {
+		m := meetings[i]
 		title := meetingTitle(&m)
 		btnLabel := fmt.Sprintf("%s %s · %s", statusEmoji(m.Status), truncateRunes(title, 32), m.CreatedAt.Format("02.01 15:04"))
 		rows = append(rows, markup.Row(markup.Data(btnLabel, cbViewMeeting, m.ID)))
@@ -543,13 +575,13 @@ func (tb *TelegramBot) renderMeetingsPage(c tele.Context, page int, edit bool) e
 
 func (tb *TelegramBot) showMeetingCard(c tele.Context, meetingID string, edit bool) error {
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	result, getErr := tb.httpClient.GetFull(ctx, userID, meetingID)
+	result, getErr := client.GetFull(ctx, meetingID)
 	if getErr != nil {
 		tb.logger.Error("failed to get meeting", zap.Error(getErr))
 		return c.Send("❌ Не удалось загрузить встречу.")
@@ -589,20 +621,20 @@ func (tb *TelegramBot) showMeetingCard(c tele.Context, meetingID string, edit bo
 
 func (tb *TelegramBot) showMeetingStatus(c tele.Context, meetingID string, edit bool) error {
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	task, statusErr := tb.httpClient.Status(ctx, userID, meetingID)
+	task, statusErr := client.Status(ctx, meetingID)
 	if statusErr != nil {
 		tb.logger.Error("failed to get status", zap.Error(statusErr))
 		return c.Send("❌ Не удалось получить статус встречи.")
 	}
 
 	title := fmt.Sprintf("Встреча от %s", task.CreatedAt.Format("02.01 15:04"))
-	if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+	if m, getErr := client.Get(ctx, meetingID); getErr == nil {
 		title = meetingTitle(m)
 	}
 
@@ -644,20 +676,20 @@ func (tb *TelegramBot) showMeetingStatus(c tele.Context, meetingID string, edit 
 
 func (tb *TelegramBot) retryMeeting(c tele.Context, meetingID string, edit bool) error {
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	task, retryErr := tb.httpClient.Retry(ctx, userID, meetingID)
+	task, retryErr := client.Retry(ctx, meetingID)
 	if retryErr != nil {
 		tb.logger.Error("failed to retry", zap.Error(retryErr))
 		return c.Send("❌ Не удалось перезапустить обработку. Проверьте статус встречи.")
 	}
 
 	title := fmt.Sprintf("Встреча от %s", task.CreatedAt.Format("02.01 15:04"))
-	if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+	if m, getErr := client.Get(ctx, meetingID); getErr == nil {
 		title = meetingTitle(m)
 	}
 
@@ -686,18 +718,18 @@ func (tb *TelegramBot) retryMeeting(c tele.Context, meetingID string, edit bool)
 
 func (tb *TelegramBot) deleteMeeting(c tele.Context, meetingID string, edit bool) error {
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
 	title := "выбранная встреча"
-	if m, getErr := tb.httpClient.Get(ctx, userID, meetingID); getErr == nil {
+	if m, getErr := client.Get(ctx, meetingID); getErr == nil {
 		title = "«" + meetingTitle(m) + "»"
 	}
 
-	if deleteErr := tb.httpClient.Delete(ctx, userID, meetingID); deleteErr != nil {
+	if deleteErr := client.Delete(ctx, meetingID); deleteErr != nil {
 		tb.logger.Error("failed to delete", zap.Error(deleteErr))
 		return c.Send("❌ Ошибка удаления встречи.")
 	}
@@ -716,13 +748,13 @@ func (tb *TelegramBot) deleteMeeting(c tele.Context, meetingID string, edit bool
 
 func (tb *TelegramBot) runSearch(c tele.Context, keyword string) error {
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	meetings, searchErr := tb.httpClient.Search(ctx, userID, keyword)
+	meetings, searchErr := client.Search(ctx, keyword)
 	if searchErr != nil {
 		tb.logger.Error("failed to search meetings", zap.Error(searchErr))
 		return c.Send("❌ Ошибка поиска.")
@@ -747,13 +779,13 @@ func (tb *TelegramBot) runSearch(c tele.Context, keyword string) error {
 
 func (tb *TelegramBot) runChat(c tele.Context, meetingID *string, question string) error {
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
-	answer, chatErr := tb.httpClient.Chat(ctx, userID, meetingID, question)
+	answer, chatErr := client.Chat(ctx, meetingID, question)
 	if chatErr != nil {
 		tb.logger.Error("failed to chat", zap.Error(chatErr))
 		return c.Send("❌ Ошибка получения ответа от AI.")
@@ -799,9 +831,9 @@ func (tb *TelegramBot) handleDocument(c tele.Context) error {
 
 func (tb *TelegramBot) processMediaUpload(c tele.Context, file *tele.File, desiredFileName, title, sourceLabel string) error {
 	ctx := context.Background()
-	userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+	client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 	if err != nil {
-		tb.logger.Error("failed to get user UUID", zap.Error(err))
+		tb.logger.Error("failed to authenticate user", zap.Error(err))
 		return c.Send("❌ Ошибка регистрации пользователя.")
 	}
 
@@ -812,7 +844,7 @@ func (tb *TelegramBot) processMediaUpload(c tele.Context, file *tele.File, desir
 	}
 	defer os.RemoveAll(filepath.Dir(filePath))
 
-	meeting, task, loadErr := tb.httpClient.LoadWithTitle(ctx, userID, filePath, title)
+	meeting, task, loadErr := client.LoadWithTitle(ctx, filePath, title)
 	if loadErr != nil {
 		tb.logger.Error("failed to load file", zap.Error(loadErr))
 		return c.Send("❌ Ошибка создания задачи обработки.")
@@ -856,12 +888,12 @@ func (tb *TelegramBot) handleText(c tele.Context) error {
 		return tb.runSearch(c, text)
 	case modeRename:
 		ctx := context.Background()
-		userID, err := tb.getUserUUID(ctx, c.Sender().ID)
+		client, _, err := tb.getAuthClient(ctx, c.Sender().ID)
 		if err != nil {
-			tb.logger.Error("failed to get user UUID", zap.Error(err))
+			tb.logger.Error("failed to authenticate user", zap.Error(err))
 			return c.Send("❌ Ошибка регистрации пользователя.")
 		}
-		if _, renErr := tb.httpClient.Rename(ctx, userID, st.targetMeetingID, text); renErr != nil {
+		if _, renErr := client.Rename(ctx, st.targetMeetingID, text); renErr != nil {
 			tb.logger.Error("failed to rename meeting", zap.Error(renErr))
 			return c.Send("❌ Не удалось переименовать встречу.")
 		}

@@ -22,15 +22,16 @@ import (
 const defaultAPIURL = "http://localhost:8080"
 
 var (
-	flagUserID string
+	flagToken  string
 	flagAPIURL string
 
-	activeUserID string
+	activeToken  string
 	activeAPIURL string
 	httpClient   *httpclient.Client
 )
 
 type cliSession struct {
+	Token      string `json:"token"`
 	UserID     string `json:"user_id"`
 	ExternalID string `json:"external_id,omitempty"`
 	APIURL     string `json:"api_url"`
@@ -54,7 +55,6 @@ func run() error {
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			sess, _ := loadSession()
 
-			// Разрешаем API URL: флаг -> ENV -> сохранённая сессия -> дефолт
 			activeAPIURL = defaultAPIURL
 			if sess != nil && sess.APIURL != "" {
 				activeAPIURL = sess.APIURL
@@ -67,27 +67,28 @@ func run() error {
 			}
 			activeAPIURL = strings.TrimRight(activeAPIURL, "/")
 
-			// Разрешаем User ID: флаг -> ENV -> сохранённая сессия
-			if sess != nil && sess.UserID != "" {
-				activeUserID = sess.UserID
+			if sess != nil && sess.Token != "" {
+				activeToken = sess.Token
 			}
-			if envUser := strings.TrimSpace(os.Getenv("PGC_BRIEF_USER_ID")); envUser != "" {
-				activeUserID = envUser
+			if envToken := strings.TrimSpace(os.Getenv("PGC_BRIEF_TOKEN")); envToken != "" {
+				activeToken = envToken
 			}
-			if cmd.Flags().Changed("user-id") {
-				activeUserID = flagUserID
+			if cmd.Flags().Changed("token") {
+				activeToken = flagToken
 			}
 
-			httpClient = httpclient.NewClient(activeAPIURL, 120*time.Second)
+			httpClient = httpclient.NewClient(activeAPIURL, 120*time.Second).WithToken(activeToken)
 			return nil
 		},
 	}
 
-	rootCmd.PersistentFlags().StringVarP(&flagUserID, "user-id", "u", "", "ID пользователя (или переменная PGC_BRIEF_USER_ID)")
+	rootCmd.PersistentFlags().StringVar(&flagToken, "token", "", "JWT токен (или переменная PGC_BRIEF_TOKEN)")
 	rootCmd.PersistentFlags().StringVar(&flagAPIURL, "api-url", defaultAPIURL, "URL API сервера (или переменная PGC_BRIEF_API_URL)")
 
 	rootCmd.AddCommand(
-		startCmd(),
+		registerCmd(),
+		loginCmd(),
+		logoutCmd(),
 		whoamiCmd(),
 		loadCmd(),
 		listCmd(),
@@ -104,52 +105,127 @@ func run() error {
 	return rootCmd.ExecuteContext(ctx)
 }
 
-func requireUserID() (string, error) {
-	if activeUserID == "" {
-		return "", fmt.Errorf("пользователь не задан: выполните 'pgc_brief start <ваш_id>' или передайте --user-id")
+func requireAuth() error {
+	if activeToken == "" {
+		return fmt.Errorf("вы не авторизованы: выполните 'pgc_brief login <username>' или 'pgc_brief register <username>'")
 	}
-	return activeUserID, nil
+	return nil
 }
 
-// startCmd регистрирует пользователя и сохраняет сессию локально.
-func startCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "start [external_id]",
-		Short: "Регистрация пользователя и сохранение локальной сессии",
-		Args:  cobra.MaximumNArgs(1),
+func readPasswordPrompt(prompt string) (string, error) {
+	fmt.Print(prompt)
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+func registerCmd() *cobra.Command {
+	var password string
+
+	cmd := &cobra.Command{
+		Use:   "register <username>",
+		Short: "Регистрация нового пользователя и сохранение JWT сессии",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			extID := activeUserID
-			if len(args) == 1 {
-				extID = strings.TrimSpace(args[0])
-			}
-			if extID == "" {
-				return fmt.Errorf("укажите идентификатор: pgc_brief start <name> или --user-id <name>")
+			username := strings.TrimSpace(args[0])
+			if password == "" {
+				var err error
+				password, err = readPasswordPrompt("Пароль (минимум 6 символов): ")
+				if err != nil {
+					return err
+				}
 			}
 
-			user, err := httpClient.Start(cmd.Context(), extID, domain.UserSourceCLI)
+			resp, err := httpClient.Register(cmd.Context(), username, password)
 			if err != nil {
 				return err
 			}
 
 			if saveErr := saveSession(&cliSession{
-				UserID:     user.ID,
-				ExternalID: user.ExternalID,
+				Token:      resp.Token,
+				UserID:     resp.User.ID,
+				ExternalID: resp.User.ExternalID,
 				APIURL:     activeAPIURL,
 			}); saveErr != nil {
 				fmt.Fprintf(os.Stderr, "⚠️ Не удалось сохранить сессию локально: %v\n", saveErr)
 			}
 
 			fmt.Printf("✅ Пользователь зарегистрирован (сессия сохранена)\n")
-			fmt.Printf("   UUID:        %s\n", user.ID)
-			fmt.Printf("   External ID: %s\n", user.ExternalID)
-			fmt.Printf("   API URL:     %s\n", activeAPIURL)
-			fmt.Printf("\nТеперь команды можно вызывать без --user-id.\n")
+			fmt.Printf("   UUID:    %s\n", resp.User.ID)
+			fmt.Printf("   Login:   %s\n", resp.User.ExternalID)
+			fmt.Printf("   API URL: %s\n", activeAPIURL)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVarP(&password, "password", "p", "", "Пароль пользователя")
+	return cmd
+}
+
+func loginCmd() *cobra.Command {
+	var password string
+
+	cmd := &cobra.Command{
+		Use:   "login <username>",
+		Short: "Вход по логину и паролю с сохранением JWT сессии",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			username := strings.TrimSpace(args[0])
+			if password == "" {
+				var err error
+				password, err = readPasswordPrompt("Пароль: ")
+				if err != nil {
+					return err
+				}
+			}
+
+			resp, err := httpClient.Login(cmd.Context(), username, password)
+			if err != nil {
+				return err
+			}
+
+			if saveErr := saveSession(&cliSession{
+				Token:      resp.Token,
+				UserID:     resp.User.ID,
+				ExternalID: resp.User.ExternalID,
+				APIURL:     activeAPIURL,
+			}); saveErr != nil {
+				fmt.Fprintf(os.Stderr, "⚠️ Не удалось сохранить сессию локально: %v\n", saveErr)
+			}
+
+			fmt.Printf("✅ Вход выполнен (сессия сохранена)\n")
+			fmt.Printf("   UUID:    %s\n", resp.User.ID)
+			fmt.Printf("   Login:   %s\n", resp.User.ExternalID)
+			fmt.Printf("   API URL: %s\n", activeAPIURL)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVarP(&password, "password", "p", "", "Пароль пользователя")
+	return cmd
+}
+
+func logoutCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout",
+		Short: "Удалить локальную сессию",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			path, err := sessionFilePath()
+			if err != nil {
+				return err
+			}
+			if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return rmErr
+			}
+			fmt.Println("✅ Сессия удалена")
 			return nil
 		},
 	}
 }
 
-// whoamiCmd показывает текущую активную сессию.
 func whoamiCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "whoami",
@@ -157,20 +233,22 @@ func whoamiCmd() *cobra.Command {
 		RunE: func(_ *cobra.Command, _ []string) error {
 			sess, err := loadSession()
 			fmt.Printf("API URL: %s\n", activeAPIURL)
-			if activeUserID == "" {
-				fmt.Println("User ID: не задан (выполните 'pgc_brief start <name>')")
+			if activeToken == "" {
+				fmt.Println("Статус:  не авторизован (выполните 'pgc_brief login <username>')")
 				return nil
 			}
-			fmt.Printf("User ID: %s\n", activeUserID)
-			if err == nil && sess != nil && sess.ExternalID != "" && sess.UserID == activeUserID {
-				fmt.Printf("Login:   %s\n", sess.ExternalID)
+			fmt.Println("Статус:  авторизован (JWT задан)")
+			if err == nil && sess != nil && sess.Token == activeToken {
+				fmt.Printf("User ID: %s\n", sess.UserID)
+				if sess.ExternalID != "" {
+					fmt.Printf("Login:   %s\n", sess.ExternalID)
+				}
 			}
 			return nil
 		},
 	}
 }
 
-// loadCmd загружает аудио/текст и при --wait ждёт завершения обработки.
 func loadCmd() *cobra.Command {
 	var title string
 	var wait bool
@@ -180,8 +258,7 @@ func loadCmd() *cobra.Command {
 		Short: "Загрузка файла для обработки",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
-			if err != nil {
+			if err := requireAuth(); err != nil {
 				return err
 			}
 
@@ -197,7 +274,7 @@ func loadCmd() *cobra.Command {
 				return fmt.Errorf("указана директория, а не файл: %s", filePath)
 			}
 
-			meeting, task, err := httpClient.LoadWithTitle(cmd.Context(), uid, filePath, title)
+			meeting, task, err := httpClient.LoadWithTitle(cmd.Context(), filePath, title)
 			if err != nil {
 				return err
 			}
@@ -212,7 +289,7 @@ func loadCmd() *cobra.Command {
 				return nil
 			}
 
-			return waitForCompletion(cmd.Context(), uid, meeting)
+			return waitForCompletion(cmd.Context(), meeting)
 		},
 	}
 
@@ -221,19 +298,20 @@ func loadCmd() *cobra.Command {
 	return cmd
 }
 
-// listCmd выводит список встреч.
 func listCmd() *cobra.Command {
-	return &cobra.Command{
+	var limit int
+	var offset int
+
+	cmd := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
 		Short:   "Список встреч",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			uid, err := requireUserID()
-			if err != nil {
+			if err := requireAuth(); err != nil {
 				return err
 			}
 
-			meetings, total, err := httpClient.List(cmd.Context(), uid)
+			meetings, total, err := httpClient.List(cmd.Context(), limit, offset)
 			if err != nil {
 				return err
 			}
@@ -243,38 +321,40 @@ func listCmd() *cobra.Command {
 				return nil
 			}
 
-			fmt.Printf("📋 Список встреч (всего: %d)\n\n", total)
+			fmt.Printf("📋 Список встреч (показано %d из %d, offset=%d)\n\n", len(meetings), total, offset)
 			printMeetingsTable(meetings)
 			return nil
 		},
 	}
+
+	cmd.Flags().IntVar(&limit, "limit", 20, "Количество записей на странице (1..100)")
+	cmd.Flags().IntVar(&offset, "offset", 0, "Смещение")
+	return cmd
 }
 
-// statusCmd показывает статус обработки встречи.
 func statusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status <meeting>",
 		Short: "Статус обработки встречи (ID, короткий ID или название)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
+			if err := requireAuth(); err != nil {
+				return err
+			}
+
+			meetingID, m, err := resolveMeeting(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
 
-			meetingID, m, err := resolveMeeting(cmd.Context(), uid, args[0])
-			if err != nil {
-				return err
-			}
-
-			task, err := httpClient.Status(cmd.Context(), uid, meetingID)
+			task, err := httpClient.Status(cmd.Context(), meetingID)
 			if err != nil {
 				return err
 			}
 
 			title := meetingTitle(m)
 			if title == "Встреча без названия" {
-				if full, getErr := httpClient.Get(cmd.Context(), uid, meetingID); getErr == nil {
+				if full, getErr := httpClient.Get(cmd.Context(), meetingID); getErr == nil {
 					title = meetingTitle(full)
 				}
 			}
@@ -293,24 +373,22 @@ func statusCmd() *cobra.Command {
 	}
 }
 
-// getCmd выводит полную информацию о встрече (метаданные, выжимка, транскрипция).
 func getCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <meeting>",
 		Short: "Получить выжимку и транскрипцию встречи (ID, короткий ID или название)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
+			if err := requireAuth(); err != nil {
+				return err
+			}
+
+			meetingID, _, err := resolveMeeting(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
 
-			meetingID, _, err := resolveMeeting(cmd.Context(), uid, args[0])
-			if err != nil {
-				return err
-			}
-
-			result, err := httpClient.GetFull(cmd.Context(), uid, meetingID)
+			result, err := httpClient.GetFull(cmd.Context(), meetingID)
 			if err != nil {
 				return err
 			}
@@ -337,25 +415,23 @@ func getCmd() *cobra.Command {
 	}
 }
 
-// renameCmd переименовывает встречу.
 func renameCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rename <meeting> <new_title...>",
 		Short: "Переименовать встречу",
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
-			if err != nil {
+			if err := requireAuth(); err != nil {
 				return err
 			}
 
-			meetingID, _, err := resolveMeeting(cmd.Context(), uid, args[0])
+			meetingID, _, err := resolveMeeting(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
 
 			newTitle := strings.TrimSpace(strings.Join(args[1:], " "))
-			updated, err := httpClient.Rename(cmd.Context(), uid, meetingID, newTitle)
+			updated, err := httpClient.Rename(cmd.Context(), meetingID, newTitle)
 			if err != nil {
 				return err
 			}
@@ -366,7 +442,6 @@ func renameCmd() *cobra.Command {
 	}
 }
 
-// findCmd выполняет поиск встреч по ключевым словам.
 func findCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "find <query...>",
@@ -374,13 +449,12 @@ func findCmd() *cobra.Command {
 		Short:   "Поиск встреч по названию и тексту",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
-			if err != nil {
+			if err := requireAuth(); err != nil {
 				return err
 			}
 
 			keyword := strings.Join(args, " ")
-			meetings, err := httpClient.Search(cmd.Context(), uid, keyword)
+			meetings, err := httpClient.Search(cmd.Context(), keyword)
 			if err != nil {
 				return err
 			}
@@ -397,7 +471,6 @@ func findCmd() *cobra.Command {
 	}
 }
 
-// chatCmd задаёт вопрос к LLM.
 func chatCmd() *cobra.Command {
 	var meetingRef string
 
@@ -406,14 +479,13 @@ func chatCmd() *cobra.Command {
 		Short: "Задать вопрос по материалам встреч",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
-			if err != nil {
+			if err := requireAuth(); err != nil {
 				return err
 			}
 
 			var meetingIDPtr *string
 			if meetingRef != "" {
-				id, _, resolveErr := resolveMeeting(cmd.Context(), uid, meetingRef)
+				id, _, resolveErr := resolveMeeting(cmd.Context(), meetingRef)
 				if resolveErr != nil {
 					return resolveErr
 				}
@@ -421,7 +493,7 @@ func chatCmd() *cobra.Command {
 			}
 
 			question := strings.Join(args, " ")
-			answer, err := httpClient.Chat(cmd.Context(), uid, meetingIDPtr, question)
+			answer, err := httpClient.Chat(cmd.Context(), meetingIDPtr, question)
 			if err != nil {
 				return err
 			}
@@ -436,24 +508,22 @@ func chatCmd() *cobra.Command {
 	return cmd
 }
 
-// retryCmd перезапускает обработку встречи.
 func retryCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "retry <meeting>",
 		Short: "Повторная обработка встречи",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
+			if err := requireAuth(); err != nil {
+				return err
+			}
+
+			meetingID, m, err := resolveMeeting(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
 
-			meetingID, m, err := resolveMeeting(cmd.Context(), uid, args[0])
-			if err != nil {
-				return err
-			}
-
-			task, err := httpClient.Retry(cmd.Context(), uid, meetingID)
+			task, err := httpClient.Retry(cmd.Context(), meetingID)
 			if err != nil {
 				return err
 			}
@@ -465,7 +535,6 @@ func retryCmd() *cobra.Command {
 	}
 }
 
-// deleteCmd удаляет встречу (с подтверждением, если не указан -y).
 func deleteCmd() *cobra.Command {
 	var skipConfirm bool
 
@@ -475,12 +544,11 @@ func deleteCmd() *cobra.Command {
 		Short:   "Удалить встречу",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
-			if err != nil {
+			if err := requireAuth(); err != nil {
 				return err
 			}
 
-			meetingID, m, err := resolveMeeting(cmd.Context(), uid, args[0])
+			meetingID, m, err := resolveMeeting(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -497,7 +565,7 @@ func deleteCmd() *cobra.Command {
 				}
 			}
 
-			if delErr := httpClient.Delete(cmd.Context(), uid, meetingID); delErr != nil {
+			if delErr := httpClient.Delete(cmd.Context(), meetingID); delErr != nil {
 				return delErr
 			}
 
@@ -510,24 +578,22 @@ func deleteCmd() *cobra.Command {
 	return cmd
 }
 
-// exportCmd экспортирует транскрипцию в файл.
 func exportCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "export <meeting> [output_path]",
 		Short: "Экспорт транскрипции в текстовый файл",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			uid, err := requireUserID()
+			if err := requireAuth(); err != nil {
+				return err
+			}
+
+			meetingID, _, err := resolveMeeting(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
 
-			meetingID, _, err := resolveMeeting(cmd.Context(), uid, args[0])
-			if err != nil {
-				return err
-			}
-
-			fileContent, fileName, err := httpClient.Export(cmd.Context(), uid, meetingID)
+			fileContent, fileName, err := httpClient.Export(cmd.Context(), meetingID)
 			if err != nil {
 				return err
 			}
@@ -549,7 +615,7 @@ func exportCmd() *cobra.Command {
 
 // --- Вспомогательные функции ---
 
-func waitForCompletion(ctx context.Context, uid string, meeting *domain.Meeting) error {
+func waitForCompletion(ctx context.Context, meeting *domain.Meeting) error {
 	fmt.Println("⏳ Ожидаю завершения обработки...")
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -560,7 +626,7 @@ func waitForCompletion(ctx context.Context, uid string, meeting *domain.Meeting)
 		case <-ctx.Done():
 			return fmt.Errorf("ожидание прервано (встреча продолжает обрабатываться на сервере)")
 		case <-ticker.C:
-			task, err := httpClient.Status(ctx, uid, meeting.ID)
+			task, err := httpClient.Status(ctx, meeting.ID)
 			if err != nil {
 				return err
 			}
@@ -580,14 +646,13 @@ func waitForCompletion(ctx context.Context, uid string, meeting *domain.Meeting)
 	}
 }
 
-// resolveMeeting позволяет передавать полный UUID, короткий префикс ID или название встречи.
-func resolveMeeting(ctx context.Context, uid, ref string) (string, *domain.Meeting, error) {
+func resolveMeeting(ctx context.Context, ref string) (string, *domain.Meeting, error) {
 	ref = strings.TrimSpace(ref)
 	if isUUID(ref) {
 		return ref, nil, nil
 	}
 
-	meetings, _, err := httpClient.List(ctx, uid)
+	meetings, _, err := httpClient.List(ctx, 100, 0)
 	if err != nil {
 		return "", nil, err
 	}
@@ -595,14 +660,12 @@ func resolveMeeting(ctx context.Context, uid, ref string) (string, *domain.Meeti
 	refLower := strings.ToLower(ref)
 	var matches []*domain.Meeting
 
-	// 1. Точное совпадение по названию
 	for i := range meetings {
 		if strings.EqualFold(meetingTitle(&meetings[i]), ref) {
 			matches = append(matches, &meetings[i])
 		}
 	}
 
-	// 2. Префикс ID
 	if len(matches) == 0 {
 		for i := range meetings {
 			if strings.HasPrefix(strings.ToLower(meetings[i].ID), refLower) {
@@ -611,7 +674,6 @@ func resolveMeeting(ctx context.Context, uid, ref string) (string, *domain.Meeti
 		}
 	}
 
-	// 3. Подстрока в названии
 	if len(matches) == 0 {
 		for i := range meetings {
 			if strings.Contains(strings.ToLower(meetingTitle(&meetings[i])), refLower) {
@@ -717,8 +779,6 @@ func statusEmoji(status string) string {
 		return "❓"
 	}
 }
-
-// --- Локальное хранение сессии CLI (~/.pgc_brief/session.json) ---
 
 func sessionFilePath() (string, error) {
 	home, err := os.UserHomeDir()

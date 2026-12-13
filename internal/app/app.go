@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
 	"github.com/jmoiron/sqlx"
 	"go.uber.org/zap"
 
 	httpapi "github.com/MartsinovichDanya/pgc_brief/internal/api/http"
+	"github.com/MartsinovichDanya/pgc_brief/internal/auth"
 	"github.com/MartsinovichDanya/pgc_brief/internal/config"
+	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
 	"github.com/MartsinovichDanya/pgc_brief/internal/llm"
 	"github.com/MartsinovichDanya/pgc_brief/internal/logger"
 	"github.com/MartsinovichDanya/pgc_brief/internal/repository/postgres"
@@ -30,6 +31,8 @@ type App struct {
 	ChatService       *service.ChatService
 	WorkerPool        *worker.Pool
 	HTTPServer        *httpapi.Server
+
+	errCh chan error
 }
 
 // NewApp создаёт и настраивает приложение.
@@ -74,11 +77,11 @@ func NewApp(cfg *config.Config) (*App, error) {
 
 	// Создание сервисов
 	userService := service.NewUserService(userRepo)
-	meetingService := service.NewMeetingService(meetingRepo, taskRepo, meetingTx)
+	meetingService := service.NewMeetingService(meetingRepo, taskRepo, meetingTx).WithLogger(log)
 	processingService := service.NewProcessingService(
-		taskRepo, meetingRepo, transcriptionRepo, summaryRepo,
+		taskRepo, meetingRepo, transcriptionRepo, summaryRepo, meetingTx,
 		speechClient, llmClient,
-	)
+	).WithLogger(log)
 	chatService := service.NewChatService(
 		meetingRepo, transcriptionRepo, summaryRepo, chatRepo, llmClient,
 	)
@@ -97,13 +100,22 @@ func NewApp(cfg *config.Config) (*App, error) {
 		transcriptionRepo, summaryRepo,
 	)
 
+	tokenManager, err := auth.NewTokenManager(cfg.Auth.JWTSecret, cfg.Auth.TokenTTL)
+	if err != nil {
+		log.Error("failed to create token manager", zap.Error(err))
+		return nil, fmt.Errorf("failed to create token manager: %w", err)
+	}
+
 	// Создание HTTP сервера
 	httpServer := httpapi.NewServer(
 		cfg.Server.Host,
 		cfg.Server.Port,
 		dispatcher,
 		log,
+		tokenManager,
+		cfg.Auth.BotSecret,
 		cfg.Uploads.Path,
+		cfg.Uploads.MaxSizeMB,
 	)
 
 	return &App{
@@ -116,12 +128,24 @@ func NewApp(cfg *config.Config) (*App, error) {
 		ChatService:       chatService,
 		WorkerPool:        workerPool,
 		HTTPServer:        httpServer,
+		errCh:             make(chan error, 1),
 	}, nil
+}
+
+// Err возвращает канал критических ошибок, возникших во время работы фоновых компонентов.
+func (a *App) Err() <-chan error {
+	return a.errCh
 }
 
 // Start запускает приложение.
 func (a *App) Start(ctx context.Context) error {
 	a.Logger.Info("starting application")
+
+	// Синхронно занимаем порт до запуска воркеров, чтобы сразу вернуть ошибку при занятом порте.
+	ln, err := a.HTTPServer.Listen()
+	if err != nil {
+		return fmt.Errorf("failed to start HTTP server: %w", err)
+	}
 
 	a.WorkerPool.Start()
 
@@ -130,8 +154,12 @@ func (a *App) Start(ctx context.Context) error {
 	}
 
 	go func() {
-		if startErr := a.HTTPServer.Start(); startErr != nil {
-			a.Logger.Error("HTTP server error", zap.Error(startErr))
+		if serveErr := a.HTTPServer.Serve(ln); serveErr != nil {
+			a.Logger.Error("HTTP server error", zap.Error(serveErr))
+			select {
+			case a.errCh <- serveErr:
+			default:
+			}
 		}
 	}()
 

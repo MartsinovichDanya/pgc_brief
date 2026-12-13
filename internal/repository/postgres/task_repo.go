@@ -112,3 +112,30 @@ func (r *TaskRepo) GetByStatus(ctx context.Context, status domain.TaskStatus) ([
 	}
 	return tasks, nil
 }
+
+// ClaimPending атомарно забирает до limit задач в статусе created и переводит их в processing.
+func (r *TaskRepo) ClaimPending(ctx context.Context, limit int) ([]domain.ProcessingTask, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+
+	query := `
+		UPDATE processing_tasks
+		SET status = $1, error = '', updated_at = NOW()
+		WHERE id IN (
+			SELECT id
+			FROM processing_tasks
+			WHERE status = $2
+			ORDER BY created_at ASC
+			LIMIT $3
+			FOR UPDATE SKIP LOCKED
+		)
+		RETURNING id, meeting_id, status, error, created_at, updated_at
+	`
+
+	var tasks []domain.ProcessingTask
+	if err := r.db.SelectContext(ctx, &tasks, query, domain.TaskStatusProcessing, domain.TaskStatusCreated, limit); err != nil {
+		return nil, fmt.Errorf("failed to claim pending tasks: %w", err)
+	}
+	return tasks, nil
+}

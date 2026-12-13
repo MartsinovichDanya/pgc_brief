@@ -22,7 +22,6 @@ RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 WORKDIR /app
 
 COPY --from=builder /app/bin/app ./bin/app
-COPY --from=builder /app/configs/ ./configs/
 
 RUN mkdir -p uploads && chown -R appuser:appgroup /app
 

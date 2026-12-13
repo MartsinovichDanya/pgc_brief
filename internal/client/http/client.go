@@ -21,48 +21,68 @@ import (
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
+	token      string
+	botSecret  string
 }
 
 // NewClient создаёт новый HTTP клиент.
 func NewClient(baseURL string, timeout time.Duration) *Client {
 	return &Client{
-		baseURL: baseURL,
+		baseURL: strings.TrimRight(baseURL, "/"),
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
 	}
 }
 
+// WithToken возвращает копию клиента с установленным Bearer JWT токеном (потокобезопасно переиспользует httpClient).
+func (c *Client) WithToken(token string) *Client {
+	clone := *c
+	clone.token = token
+	return &clone
+}
+
+// WithBotSecret возвращает копию клиента с установленным секретом Telegram-бота.
+func (c *Client) WithBotSecret(secret string) *Client {
+	clone := *c
+	clone.botSecret = secret
+	return &clone
+}
+
 // --- Request/Response структуры ---
 
-// StartRequest — запрос на регистрацию пользователя.
-type StartRequest struct {
-	UserID string `json:"user_id"`
-	Source string `json:"source"`
+// AuthRequest — запрос на регистрацию или вход CLI-пользователя.
+type AuthRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// TelegramAuthRequest — запрос от Telegram-бота на получение токена пользователя.
+type TelegramAuthRequest struct {
+	ExternalID string `json:"external_id"`
+}
+
+// AuthResponse — ответ аутентификации с пользователем и JWT.
+type AuthResponse struct {
+	User      *domain.User `json:"user"`
+	Token     string       `json:"token"`
+	ExpiresAt time.Time    `json:"expires_at"`
 }
 
 // ChatRequest — запрос к чату.
 type ChatRequest struct {
-	UserID    string  `json:"user_id"`
 	MeetingID *string `json:"meeting_id"`
 	Question  string  `json:"question"`
 }
 
 // RenameRequest — запрос на переименование встречи.
 type RenameRequest struct {
-	UserID string `json:"user_id"`
-	Title  string `json:"title"`
+	Title string `json:"title"`
 }
 
 // ErrorResponse — структура ошибки.
 type ErrorResponse struct {
 	Error string `json:"error"`
-}
-
-// ExportRequest — запрос на экспорт.
-type ExportRequest struct {
-	UserID     string `json:"user_id"`
-	OutputPath string `json:"output_path"`
 }
 
 // LoadResponse — ответ на загрузку файла.
@@ -75,6 +95,8 @@ type LoadResponse struct {
 type ListResponse struct {
 	Meetings []domain.Meeting `json:"meetings"`
 	Total    int              `json:"total"`
+	Limit    int              `json:"limit"`
+	Offset   int              `json:"offset"`
 }
 
 // SearchResponse — ответ на поиск.
@@ -93,30 +115,62 @@ type DeleteResponse struct {
 	Message string `json:"message"`
 }
 
-// --- Методы клиента ---
-
-// Start регистрирует пользователя.
-func (c *Client) Start(ctx context.Context, userID, source string) (*domain.User, error) {
-	req := StartRequest{
-		UserID: userID,
-		Source: source,
-	}
-
-	var user domain.User
-	if err := c.post(ctx, "/api/users/start", req, &user); err != nil {
-		return nil, err
-	}
-
-	return &user, nil
+// MeetingFullResponse — полный ответ о встрече с транскрипцией и выжимкой.
+type MeetingFullResponse struct {
+	Meeting       *domain.Meeting       `json:"meeting"`
+	Transcription *domain.Transcription `json:"transcription"`
+	Summary       *domain.Summary       `json:"summary"`
 }
 
+// --- Методы аутентификации ---
+
+// Register регистрирует нового CLI-пользователя и возвращает JWT.
+func (c *Client) Register(ctx context.Context, username, password string) (*AuthResponse, error) {
+	var resp AuthResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/auth/register", AuthRequest{
+		Username: username,
+		Password: password,
+	}, nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// Login аутентифицирует CLI-пользователя и возвращает JWT.
+func (c *Client) Login(ctx context.Context, username, password string) (*AuthResponse, error) {
+	var resp AuthResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/auth/login", AuthRequest{
+		Username: username,
+		Password: password,
+	}, nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// AuthTelegram запрашивает JWT для Telegram-пользователя от имени доверенного бота.
+func (c *Client) AuthTelegram(ctx context.Context, externalID string) (*AuthResponse, error) {
+	headers := map[string]string{
+		"X-Bot-Secret": c.botSecret,
+	}
+	var resp AuthResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/auth/telegram", TelegramAuthRequest{
+		ExternalID: externalID,
+	}, headers, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// --- Методы клиента ---
+
 // Load загружает файл для обработки.
-func (c *Client) Load(ctx context.Context, userID, filePath string) (*domain.Meeting, *domain.ProcessingTask, error) {
-	return c.LoadWithTitle(ctx, userID, filePath, "")
+func (c *Client) Load(ctx context.Context, filePath string) (*domain.Meeting, *domain.ProcessingTask, error) {
+	return c.LoadWithTitle(ctx, filePath, "")
 }
 
 // LoadWithTitle загружает файл и задаёт название встречи.
-func (c *Client) LoadWithTitle(ctx context.Context, userID, filePath, title string) (*domain.Meeting, *domain.ProcessingTask, error) {
+func (c *Client) LoadWithTitle(ctx context.Context, filePath, title string) (*domain.Meeting, *domain.ProcessingTask, error) {
 	file, openErr := os.Open(filePath)
 	if openErr != nil {
 		return nil, nil, fmt.Errorf("failed to open file: %w", openErr)
@@ -126,9 +180,6 @@ func (c *Client) LoadWithTitle(ctx context.Context, userID, filePath, title stri
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
-	if fieldErr := writer.WriteField("user_id", userID); fieldErr != nil {
-		return nil, nil, fmt.Errorf("failed to write user_id field: %w", fieldErr)
-	}
 	if strings.TrimSpace(title) != "" {
 		if fieldErr := writer.WriteField("title", strings.TrimSpace(title)); fieldErr != nil {
 			return nil, nil, fmt.Errorf("failed to write title field: %w", fieldErr)
@@ -154,6 +205,7 @@ func (c *Client) LoadWithTitle(ctx context.Context, userID, filePath, title stri
 		return nil, nil, fmt.Errorf("failed to create request: %w", reqErr)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+	c.applyAuth(req)
 
 	resp, doErr := c.httpClient.Do(req)
 	if doErr != nil {
@@ -170,29 +222,24 @@ func (c *Client) LoadWithTitle(ctx context.Context, userID, filePath, title stri
 }
 
 // Rename переименовывает встречу.
-func (c *Client) Rename(ctx context.Context, userID, meetingID, title string) (*domain.Meeting, error) {
-	req := RenameRequest{
-		UserID: userID,
-		Title:  title,
-	}
-
+func (c *Client) Rename(ctx context.Context, meetingID, title string) (*domain.Meeting, error) {
 	var meeting domain.Meeting
 	path := fmt.Sprintf("/api/meetings/%s", meetingID)
-	if err := c.patch(ctx, path, req, &meeting); err != nil {
+	if err := c.patch(ctx, path, RenameRequest{Title: title}, &meeting); err != nil {
 		return nil, err
 	}
-
 	return &meeting, nil
 }
 
 // Export экспортирует транскрипцию и возвращает содержимое файла.
-func (c *Client) Export(ctx context.Context, userID, meetingID string) (content []byte, fileName string, err error) {
-	url := fmt.Sprintf("/api/meetings/%s/export?user_id=%s", meetingID, userID)
+func (c *Client) Export(ctx context.Context, meetingID string) (content []byte, fileName string, err error) {
+	url := fmt.Sprintf("/api/meetings/%s/export", meetingID)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+url, http.NoBody)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to create request: %w", err)
 	}
+	c.applyAuth(req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -203,24 +250,21 @@ func (c *Client) Export(ctx context.Context, userID, meetingID string) (content 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(resp.Body)
 		var errResp ErrorResponse
-		if jsonErr := json.Unmarshal(body, &errResp); jsonErr == nil {
+		if jsonErr := json.Unmarshal(body, &errResp); jsonErr == nil && errResp.Error != "" {
 			return nil, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, errResp.Error)
 		}
 		return nil, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
-	// Получаем имя файла из заголовка
 	contentDisposition := resp.Header.Get("Content-Disposition")
 	fileName = "export.txt"
 	if contentDisposition != "" {
-		// Парсим filename="..."
 		parts := strings.Split(contentDisposition, "filename=")
 		if len(parts) > 1 {
 			fileName = strings.Trim(parts[1], `"`)
 		}
 	}
 
-	// Читаем содержимое файла
 	fileContent, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read file content: %w", err)
@@ -229,12 +273,12 @@ func (c *Client) Export(ctx context.Context, userID, meetingID string) (content 
 	return fileContent, fileName, nil
 }
 
-// List возвращает список встреч.
-func (c *Client) List(ctx context.Context, userID string) ([]domain.Meeting, int, error) {
-	url := fmt.Sprintf("/api/meetings?user_id=%s", userID)
+// List возвращает список встреч с пагинацией.
+func (c *Client) List(ctx context.Context, limit, offset int) ([]domain.Meeting, int, error) {
+	path := fmt.Sprintf("/api/meetings?limit=%d&offset=%d", limit, offset)
 
 	var resp ListResponse
-	if err := c.get(ctx, url, &resp); err != nil {
+	if err := c.get(ctx, path, &resp); err != nil {
 		return nil, 0, err
 	}
 
@@ -242,11 +286,11 @@ func (c *Client) List(ctx context.Context, userID string) ([]domain.Meeting, int
 }
 
 // Get возвращает информацию о встрече.
-func (c *Client) Get(ctx context.Context, userID, meetingID string) (*domain.Meeting, error) {
-	url := fmt.Sprintf("/api/meetings/%s?user_id=%s", meetingID, userID)
+func (c *Client) Get(ctx context.Context, meetingID string) (*domain.Meeting, error) {
+	path := fmt.Sprintf("/api/meetings/%s", meetingID)
 
 	var meeting domain.Meeting
-	if err := c.get(ctx, url, &meeting); err != nil {
+	if err := c.get(ctx, path, &meeting); err != nil {
 		return nil, err
 	}
 
@@ -254,23 +298,32 @@ func (c *Client) Get(ctx context.Context, userID, meetingID string) (*domain.Mee
 }
 
 // Status возвращает статус обработки.
-func (c *Client) Status(ctx context.Context, userID, meetingID string) (*domain.ProcessingTask, error) {
-	url := fmt.Sprintf("/api/meetings/%s/status?user_id=%s", meetingID, userID)
+func (c *Client) Status(ctx context.Context, meetingID string) (*domain.ProcessingTask, error) {
+	path := fmt.Sprintf("/api/meetings/%s/status", meetingID)
 
 	var task domain.ProcessingTask
-	if err := c.get(ctx, url, &task); err != nil {
+	if err := c.get(ctx, path, &task); err != nil {
 		return nil, err
 	}
 
 	return &task, nil
 }
 
-// Search выполняет поиск встреч (с корректным URL-экранированием).
-func (c *Client) Search(ctx context.Context, userID, query string) ([]domain.Meeting, error) {
-	path := fmt.Sprintf("/api/meetings/search?user_id=%s&query=%s",
-		neturl.QueryEscape(userID),
-		neturl.QueryEscape(query),
-	)
+// GetFull возвращает полную информацию о встрече: встречу + транскрипцию + выжимку.
+func (c *Client) GetFull(ctx context.Context, meetingID string) (*MeetingFullResponse, error) {
+	path := fmt.Sprintf("/api/meetings/%s/transcription", meetingID)
+
+	var resp MeetingFullResponse
+	if err := c.get(ctx, path, &resp); err != nil {
+		return nil, err
+	}
+
+	return &resp, nil
+}
+
+// Search выполняет поиск встреч.
+func (c *Client) Search(ctx context.Context, query string) ([]domain.Meeting, error) {
+	path := fmt.Sprintf("/api/meetings/search?query=%s", neturl.QueryEscape(query))
 
 	var resp SearchResponse
 	if err := c.get(ctx, path, &resp); err != nil {
@@ -280,38 +333,9 @@ func (c *Client) Search(ctx context.Context, userID, query string) ([]domain.Mee
 	return resp.Meetings, nil
 }
 
-// patch выполняет PATCH запрос.
-func (c *Client) patch(ctx context.Context, path string, body, result any) error {
-	url := c.baseURL + path
-
-	var reqBody io.Reader
-	if body != nil {
-		jsonData, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("failed to marshal request: %w", err)
-		}
-		reqBody = bytes.NewReader(jsonData)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, url, reqBody)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	return c.handleResponse(resp, result)
-}
-
 // Chat задаёт вопрос LLM.
-func (c *Client) Chat(ctx context.Context, userID string, meetingID *string, question string) (string, error) {
+func (c *Client) Chat(ctx context.Context, meetingID *string, question string) (string, error) {
 	req := ChatRequest{
-		UserID:    userID,
 		MeetingID: meetingID,
 		Question:  question,
 	}
@@ -325,11 +349,11 @@ func (c *Client) Chat(ctx context.Context, userID string, meetingID *string, que
 }
 
 // Retry перезапускает обработку встречи.
-func (c *Client) Retry(ctx context.Context, userID, meetingID string) (*domain.ProcessingTask, error) {
-	url := fmt.Sprintf("/api/meetings/%s/retry?user_id=%s", meetingID, userID)
+func (c *Client) Retry(ctx context.Context, meetingID string) (*domain.ProcessingTask, error) {
+	path := fmt.Sprintf("/api/meetings/%s/retry", meetingID)
 
 	var task domain.ProcessingTask
-	if err := c.post(ctx, url, nil, &task); err != nil {
+	if err := c.post(ctx, path, nil, &task); err != nil {
 		return nil, err
 	}
 
@@ -337,42 +361,41 @@ func (c *Client) Retry(ctx context.Context, userID, meetingID string) (*domain.P
 }
 
 // Delete удаляет встречу.
-func (c *Client) Delete(ctx context.Context, userID, meetingID string) error {
-	url := fmt.Sprintf("/api/meetings/%s?user_id=%s", meetingID, userID)
+func (c *Client) Delete(ctx context.Context, meetingID string) error {
+	path := fmt.Sprintf("/api/meetings/%s", meetingID)
 
 	var resp DeleteResponse
-	if err := c.delete(ctx, url, &resp); err != nil {
-		return err
-	}
-
-	return nil
+	return c.delete(ctx, path, &resp)
 }
 
 // --- Вспомогательные методы ---
 
-// get выполняет GET запрос.
-func (c *Client) get(ctx context.Context, path string, result any) error {
-	url := c.baseURL + path
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+func (c *Client) applyAuth(req *http.Request) {
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	return c.handleResponse(resp, result)
 }
 
-// post выполняет POST запрос.
+func (c *Client) get(ctx context.Context, path string, result any) error {
+	return c.doJSON(ctx, http.MethodGet, path, nil, nil, result)
+}
+
 func (c *Client) post(ctx context.Context, path string, body, result any) error {
+	return c.doJSON(ctx, http.MethodPost, path, body, nil, result)
+}
+
+func (c *Client) patch(ctx context.Context, path string, body, result any) error {
+	return c.doJSON(ctx, http.MethodPatch, path, body, nil, result)
+}
+
+func (c *Client) delete(ctx context.Context, path string, result any) error {
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil, result)
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, body any, extraHeaders map[string]string, result any) error {
 	url := c.baseURL + path
 
-	var reqBody io.Reader
+	var reqBody io.Reader = http.NoBody
 	if body != nil {
 		jsonData, err := json.Marshal(body)
 		if err != nil {
@@ -381,28 +404,16 @@ func (c *Client) post(ctx context.Context, path string, body, result any) error 
 		reqBody = bytes.NewReader(jsonData)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	defer resp.Body.Close()
-
-	return c.handleResponse(resp, result)
-}
-
-// delete выполняет DELETE запрос.
-func (c *Client) delete(ctx context.Context, path string, result any) error {
-	url := c.baseURL + path
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, http.NoBody)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+	c.applyAuth(req)
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -414,7 +425,6 @@ func (c *Client) delete(ctx context.Context, path string, result any) error {
 	return c.handleResponse(resp, result)
 }
 
-// handleResponse обрабатывает HTTP ответ.
 func (c *Client) handleResponse(resp *http.Response, result any) error {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -436,23 +446,4 @@ func (c *Client) handleResponse(resp *http.Response, result any) error {
 	}
 
 	return nil
-}
-
-// MeetingFullResponse — полный ответ о встрече с транскрипцией и выжимкой.
-type MeetingFullResponse struct {
-	Meeting       *domain.Meeting       `json:"meeting"`
-	Transcription *domain.Transcription `json:"transcription"`
-	Summary       *domain.Summary       `json:"summary"`
-}
-
-// GetFull возвращает полную информацию о встрече: встречу + транскрипцию + выжимку.
-func (c *Client) GetFull(ctx context.Context, userID, meetingID string) (*MeetingFullResponse, error) {
-	url := fmt.Sprintf("/api/meetings/%s/transcription?user_id=%s", meetingID, userID)
-
-	var resp MeetingFullResponse
-	if err := c.get(ctx, url, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
 }
