@@ -1,32 +1,41 @@
-# Git
-.git
-.gitignore
+# Переменные окружения и секреты
+.env
+.env.*
+*.env
+!.env.example
 
-# IDE
+# Реальные конфиги (в образ не попадают — только шаблоны)
+configs/*.yaml
+configs/*.yml
+
+# Локальные сертификаты, загрузки, модели
+certs/
+uploads/
+models/
+
+# Git, IDE и артефакты сборки
+.git/
+.gitignore
+bin/
+*.exe
+*.out
+*.html
 .idea/
 .vscode/
-*.swp
-*.swo
-
-# Бинарники
-bin/
 
 # Тесты
 coverage.out
 coverage.html
 *_test.go
 
-# Загрузки
-uploads/
-
 # Docker
 Dockerfile_app
+Dockerfile_bot
 docker-compose.yml
 .dockerignore
 
 # Документация
 README.md
-PLAN.md
 
 # OS
 Thumbs.db

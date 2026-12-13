@@ -1,5 +1,4 @@
 services:
-  # PostgreSQL
   postgres:
     image: postgres:16-alpine
     container_name: pgc_brief_postgres
@@ -18,7 +17,6 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # Приложение (HTTP сервер + worker pool + миграции)
   app:
     build:
       context: .
@@ -39,16 +37,25 @@ services:
       DATABASE_USER: ${POSTGRES_USER:-postgres}
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       DATABASE_SSLMODE: disable
-      SPEECH_API_KEY: ${SPEECH_API_KEY:-}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      LOGGER_LEVEL: ${LOGGER_LEVEL:-info}
-      LOGGER_FORMAT: ${LOGGER_FORMAT:-json}
+      SPEECH_PROVIDER: ${SPEECH_PROVIDER:-mock}
+      SPEECH_SALUTESPEECH_API_KEY: ${SPEECH_SALUTESPEECH_API_KEY:-}
+      SPEECH_SALUTESPEECH_SCOPE: ${SPEECH_SALUTESPEECH_SCOPE:-}
+      SPEECH_SALUTESPEECH_BASE_URL: ${SPEECH_SALUTESPEECH_BASE_URL:-}
+      SPEECH_SALUTESPEECH_CA_CERT: ${SPEECH_SALUTESPEECH_CA_CERT:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_GIGACHAT_API_KEY: ${LLM_GIGACHAT_API_KEY:-}
+      LLM_GIGACHAT_SCOPE: ${LLM_GIGACHAT_SCOPE:-}
+      LLM_GIGACHAT_MODEL: ${LLM_GIGACHAT_MODEL:-}
+      LLM_GIGACHAT_BASE_URL: ${LLM_GIGACHAT_BASE_URL:-}
+      LLM_GIGACHAT_CA_CERT: ${LLM_GIGACHAT_CA_CERT:-}
+      LOGGER_LEVEL: ${LOGGER_LEVEL:-}
+      LOGGER_FORMAT: ${LOGGER_FORMAT:-}
     volumes:
-      - ./configs:/app/configs:ro
       - uploads_data:/app/uploads
+      # При использовании SaluteSpeech/GigaChat раскомментируйте монтирование сертификатов:
+      # - ./certs:/app/certs:ro
     restart: unless-stopped
 
-  # Telegram-бот
   bot:
     build:
       context: .
@@ -61,13 +68,10 @@ services:
       CONFIG_PATH: ${BOT_CONFIG_PATH:-configs/config.yaml}
       TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
       TELEGRAM_SERVICE_URL: http://app:8080
-      LOGGER_LEVEL: ${LOGGER_LEVEL:-info}
-      LOGGER_FORMAT: ${LOGGER_FORMAT:-json}
-    volumes:
-      - ./configs:/app/configs:ro
+      LOGGER_LEVEL: ${LOGGER_LEVEL:-}
+      LOGGER_FORMAT: ${LOGGER_FORMAT:-}
     restart: unless-stopped
 
-#  # Ollama (локальная LLM, опционально)
 #  ollama:
 #    image: ollama/ollama:latest
 #    container_name: pgc_brief_ollama

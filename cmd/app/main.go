@@ -19,8 +19,11 @@ import (
 )
 
 func main() {
-	// Загрузка конфигурации
 	configPath := "configs/config.yaml"
+	if envPath, ok := os.LookupEnv("CONFIG_PATH"); ok {
+		configPath = envPath
+	}
+	// Загрузка конфигурации
 	if envPath, ok := os.LookupEnv("CONFIG_PATH"); ok {
 		configPath = envPath
 	}
