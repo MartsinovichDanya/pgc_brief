@@ -15,8 +15,9 @@ type BotConfig struct {
 
 // TelegramConfig — настройки подключения Telegram-бота.
 type TelegramConfig struct {
-	Token      string `mapstructure:"token"`
-	ServiceURL string `mapstructure:"service_url"`
+	Token         string `mapstructure:"token"`
+	ServiceURL    string `mapstructure:"service_url"`
+	ServiceSecret string `mapstructure:"service_secret"`
 }
 
 // LoadTelegram загружает конфигурацию Telegram-бота из YAML-файла (если путь указан) и ENV.
@@ -43,6 +44,10 @@ func LoadTelegram(configPath string) (*BotConfig, error) {
 		return nil, fmt.Errorf("failed to bind logger.level env: %w", err)
 	}
 
+	if err := v.BindEnv("telegram.service_secret", "TELEGRAM_SERVICE_SECRET", "AUTH_BOT_SECRET", "BOT_SECRET"); err != nil {
+		return nil, fmt.Errorf("failed to bind telegram.service_secret env: %w", err)
+	}
+
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("error unmarshaling telegram config: %w", err)
 	}
@@ -60,6 +65,9 @@ func validateBotConfig(cfg *BotConfig) error {
 	}
 	if cfg.Telegram.ServiceURL == "" {
 		return fmt.Errorf("telegram.service_url is required (set telegram.service_url in config or TELEGRAM_SERVICE_URL env)")
+	}
+	if cfg.Telegram.ServiceSecret == "" {
+		return fmt.Errorf("telegram.service_secret is required (set telegram.service_secret in config or TELEGRAM_SERVICE_SECRET env)")
 	}
 	return nil
 }

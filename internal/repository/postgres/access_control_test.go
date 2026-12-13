@@ -34,9 +34,9 @@ func TestAccessControl_UserIsolation(t *testing.T) {
 	user1 := domain.User{ID: "11111111-1111-1111-1111-111111111111", ExternalID: "user1", Source: "cli", CreatedAt: time.Now()}
 	user2 := domain.User{ID: "22222222-2222-2222-2222-222222222222", ExternalID: "user2", Source: "cli", CreatedAt: time.Now()}
 
-	err = repo.Create(ctx, user1)
+	err = repo.Create(ctx, &user1)
 	require.NoError(t, err)
-	err = repo.Create(ctx, user2)
+	err = repo.Create(ctx, &user2)
 	require.NoError(t, err)
 
 	// Создаём встречу для user1

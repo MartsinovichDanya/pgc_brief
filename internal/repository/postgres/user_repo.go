@@ -22,12 +22,16 @@ func NewUserRepo(db *sqlx.DB) *UserRepo {
 }
 
 // Create создаёт нового пользователя.
-func (r *UserRepo) Create(ctx context.Context, user domain.User) error {
+func (r *UserRepo) Create(ctx context.Context, user *domain.User) error {
+	if user == nil {
+		return fmt.Errorf("user must not be nil")
+	}
+
 	query := `
-		INSERT INTO users (id, external_id, source, created_at)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO users (id, external_id, source, password_hash, created_at)
+		VALUES ($1, $2, $3, $4, $5)
 	`
-	_, err := r.db.ExecContext(ctx, query, user.ID, user.ExternalID, user.Source, user.CreatedAt)
+	_, err := r.db.ExecContext(ctx, query, user.ID, user.ExternalID, user.Source, user.PasswordHash, user.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("failed to create user: %w", err)
 	}
@@ -37,7 +41,7 @@ func (r *UserRepo) Create(ctx context.Context, user domain.User) error {
 // GetByExternalID находит пользователя по внешнему ID и источнику.
 func (r *UserRepo) GetByExternalID(ctx context.Context, externalID, source string) (*domain.User, error) {
 	query := `
-		SELECT id, external_id, source, created_at
+		SELECT id, external_id, source, password_hash, created_at
 		FROM users
 		WHERE external_id = $1 AND source = $2
 	`
@@ -55,7 +59,7 @@ func (r *UserRepo) GetByExternalID(ctx context.Context, externalID, source strin
 // GetByID находит пользователя по ID.
 func (r *UserRepo) GetByID(ctx context.Context, id string) (*domain.User, error) {
 	query := `
-		SELECT id, external_id, source, created_at
+		SELECT id, external_id, source, password_hash, created_at
 		FROM users
 		WHERE id = $1
 	`

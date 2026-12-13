@@ -12,12 +12,20 @@ import (
 // Config — основная структура конфигурации приложения
 type Config struct {
 	Server   ServerConfig   `mapstructure:"server"`
+	Auth     AuthConfig     `mapstructure:"auth"`
 	Database DatabaseConfig `mapstructure:"database"`
 	Speech   SpeechConfig   `mapstructure:"speech"`
 	LLM      LLMConfig      `mapstructure:"llm"`
 	Worker   WorkerConfig   `mapstructure:"worker"`
 	Logger   LoggerConfig   `mapstructure:"logger"`
 	Uploads  UploadsConfig  `mapstructure:"uploads"`
+}
+
+// AuthConfig — конфигурация аутентификации и JWT.
+type AuthConfig struct {
+	JWTSecret string        `mapstructure:"jwt_secret"`
+	TokenTTL  time.Duration `mapstructure:"token_ttl"`
+	BotSecret string        `mapstructure:"bot_secret"`
 }
 
 // ServerConfig — конфигурация сервера
@@ -156,6 +164,8 @@ func Load(configPath string) (*Config, error) {
 		"llm.gigachat.model":           {"LLM_GIGACHAT_MODEL", "GIGACHAT_MODEL"},
 		"llm.gigachat.base_url":        {"LLM_GIGACHAT_BASE_URL", "GIGACHAT_BASE_URL"},
 		"llm.gigachat.ca_cert":         {"LLM_GIGACHAT_CA_CERT", "GIGACHAT_CA_CERT"},
+		"auth.jwt_secret":              {"AUTH_JWT_SECRET", "JWT_SECRET"},
+		"auth.bot_secret":              {"AUTH_BOT_SECRET", "BOT_SECRET", "TELEGRAM_SERVICE_SECRET"},
 	}
 	for key, envs := range envAliases {
 		if err := v.BindEnv(append([]string{key}, envs...)...); err != nil {
@@ -187,6 +197,18 @@ func validateConfig(cfg *Config) error {
 	}
 	if cfg.Worker.QueueSize <= 0 {
 		return fmt.Errorf("worker.queue_size must be greater than 0")
+	}
+	if cfg.Auth.JWTSecret == "" {
+		return fmt.Errorf("auth.jwt_secret is required")
+	}
+	if cfg.Auth.TokenTTL <= 0 {
+		cfg.Auth.TokenTTL = 24 * time.Hour
+	}
+	if cfg.Auth.BotSecret == "" {
+		return fmt.Errorf("auth.bot_secret is required")
+	}
+	if cfg.Uploads.MaxSizeMB <= 0 {
+		cfg.Uploads.MaxSizeMB = 100
 	}
 	return nil
 }

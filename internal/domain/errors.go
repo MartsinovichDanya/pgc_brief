@@ -13,6 +13,9 @@ var (
 	// ErrAlreadyExists — сущность уже существует.
 	ErrAlreadyExists = errors.New("entity already exists")
 
+	// ErrInvalidCredentials — неверный логин или пароль.
+	ErrInvalidCredentials = errors.New("invalid credentials")
+
 	// ErrInvalidStatus — недопустимый статус для выполнения операции.
 	ErrInvalidStatus = errors.New("invalid status for this operation")
 

@@ -1,11 +1,58 @@
 package http
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/MartsinovichDanya/pgc_brief/internal/auth"
 )
+
+type contextKey string
+
+const userIDContextKey contextKey = "user_id"
+
+// ContextWithUserID сохраняет userID в контексте запроса.
+func ContextWithUserID(ctx context.Context, userID string) context.Context {
+	return context.WithValue(ctx, userIDContextKey, userID)
+}
+
+// UserIDFromContext извлекает userID из контекста запроса.
+func UserIDFromContext(ctx context.Context) (string, bool) {
+	userID, ok := ctx.Value(userIDContextKey).(string)
+	return userID, ok && userID != ""
+}
+
+// authMiddleware проверяет Bearer JWT токен и кладёт user_id в контекст.
+func authMiddleware(tokenManager *auth.TokenManager, logger *zap.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+			if authHeader == "" {
+				writeJSONError(w, logger, http.StatusUnauthorized, "missing authorization header")
+				return
+			}
+
+			parts := strings.SplitN(authHeader, " ", 2)
+			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
+				writeJSONError(w, logger, http.StatusUnauthorized, "invalid authorization header")
+				return
+			}
+
+			claims, err := tokenManager.ParseToken(strings.TrimSpace(parts[1]))
+			if err != nil {
+				writeJSONError(w, logger, http.StatusUnauthorized, "invalid or expired token")
+				return
+			}
+
+			ctx := ContextWithUserID(r.Context(), claims.Subject)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
 
 // loggingMiddleware логирует все HTTP запросы.
 func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
@@ -13,7 +60,6 @@ func loggingMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 
-			// Оборачиваем ResponseWriter для получения статуса
 			wrapped := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 
 			next.ServeHTTP(wrapped, r)
@@ -39,7 +85,7 @@ func recoveryMiddleware(logger *zap.Logger) func(http.Handler) http.Handler {
 						zap.Any("error", err),
 						zap.String("path", r.URL.Path),
 					)
-					http.Error(w, "internal server error", http.StatusInternalServerError)
+					writeJSONError(w, logger, http.StatusInternalServerError, "internal server error")
 				}
 			}()
 			next.ServeHTTP(w, r)

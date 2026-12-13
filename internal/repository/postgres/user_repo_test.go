@@ -39,6 +39,7 @@ func setupTestDB(t *testing.T) (repo *UserRepo, cleanup func()) {
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			external_id TEXT NOT NULL,
 			source TEXT NOT NULL,
+			password_hash TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			CONSTRAINT uq_users_external_source UNIQUE (external_id, source)
 		)
@@ -64,12 +65,13 @@ func TestUserRepo_CreateAndGet(t *testing.T) {
 	ctx := context.Background()
 
 	user := domain.User{
-		ID:         "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-		ExternalID: "user123",
-		Source:     "cli",
+		ID:           "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+		ExternalID:   "user123",
+		Source:       "cli",
+		PasswordHash: "hashed-password",
 	}
 
-	err := repo.Create(ctx, user)
+	err := repo.Create(ctx, &user)
 	require.NoError(t, err)
 
 	found, err := repo.GetByExternalID(ctx, "user123", "cli")
@@ -77,11 +79,13 @@ func TestUserRepo_CreateAndGet(t *testing.T) {
 	assert.NotNil(t, found)
 	assert.Equal(t, user.ID, found.ID)
 	assert.Equal(t, user.ExternalID, found.ExternalID)
+	assert.Equal(t, user.PasswordHash, found.PasswordHash)
 
 	found, err = repo.GetByID(ctx, user.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, found)
 	assert.Equal(t, user.ExternalID, found.ExternalID)
+	assert.Equal(t, user.PasswordHash, found.PasswordHash)
 }
 
 func TestUserRepo_GetByExternalID_NotFound(t *testing.T) {

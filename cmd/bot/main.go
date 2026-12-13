@@ -42,7 +42,7 @@ func run() error {
 	}()
 
 	// Создание бота
-	telegramBot, err := bot.NewTelegramBot(cfg.Telegram.Token, cfg.Telegram.ServiceURL, log)
+	telegramBot, err := bot.NewTelegramBot(cfg.Telegram.Token, cfg.Telegram.ServiceURL, cfg.Telegram.ServiceSecret, log)
 	if err != nil {
 		return fmt.Errorf("failed to create telegram bot: %w", err)
 	}

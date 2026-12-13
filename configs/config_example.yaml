@@ -4,6 +4,11 @@ server:
   host: "localhost"
   port: 8080
 
+auth:
+  jwt_secret: "CHANGE_ME_TO_LONG_RANDOM_SECRET"
+  token_ttl: "24h"
+  bot_secret: "CHANGE_ME_TO_BOT_SERVICE_SECRET"
+
 database:
   host: "localhost"
   port: 5432
@@ -61,3 +66,4 @@ uploads:
 telegram:
   token: "YOUR_TELEGRAM_BOT_TOKEN"
   service_url: "http://localhost:8080"
+  service_secret: "CHANGE_ME_TO_BOT_SERVICE_SECRET"

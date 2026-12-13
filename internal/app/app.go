@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/MartsinovichDanya/pgc_brief/internal/auth"
 	"github.com/MartsinovichDanya/pgc_brief/internal/handler"
 	"github.com/jmoiron/sqlx"
 	"go.uber.org/zap"
@@ -97,13 +98,22 @@ func NewApp(cfg *config.Config) (*App, error) {
 		transcriptionRepo, summaryRepo,
 	)
 
+	tokenManager, err := auth.NewTokenManager(cfg.Auth.JWTSecret, cfg.Auth.TokenTTL)
+	if err != nil {
+		log.Error("failed to create token manager", zap.Error(err))
+		return nil, fmt.Errorf("failed to create token manager: %w", err)
+	}
+
 	// Создание HTTP сервера
 	httpServer := httpapi.NewServer(
 		cfg.Server.Host,
 		cfg.Server.Port,
 		dispatcher,
 		log,
+		tokenManager,
+		cfg.Auth.BotSecret,
 		cfg.Uploads.Path,
+		cfg.Uploads.MaxSizeMB,
 	)
 
 	return &App{

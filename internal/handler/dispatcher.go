@@ -42,11 +42,29 @@ func NewDispatcher(
 	}
 }
 
-// HandleStart регистрирует пользователя или возвращает существующего.
-func (d *Dispatcher) HandleStart(ctx context.Context, externalID, source string) (*domain.User, error) {
-	user, err := d.userService.GetOrCreateUser(ctx, externalID, source)
+// HandleRegisterCLI регистрирует нового CLI-пользователя с паролем.
+func (d *Dispatcher) HandleRegisterCLI(ctx context.Context, username, password string) (*domain.User, error) {
+	user, err := d.userService.RegisterCLIUser(ctx, username, password)
 	if err != nil {
-		return nil, fmt.Errorf("failed to start: %w", err)
+		return nil, fmt.Errorf("failed to register user: %w", err)
+	}
+	return user, nil
+}
+
+// HandleLoginCLI аутентифицирует CLI-пользователя по логину и паролю.
+func (d *Dispatcher) HandleLoginCLI(ctx context.Context, username, password string) (*domain.User, error) {
+	user, err := d.userService.AuthenticateCLIUser(ctx, username, password)
+	if err != nil {
+		return nil, fmt.Errorf("failed to login user: %w", err)
+	}
+	return user, nil
+}
+
+// HandleStartTelegram регистрирует или возвращает пользователя Telegram (вызывается только после проверки секрета бота).
+func (d *Dispatcher) HandleStartTelegram(ctx context.Context, externalID string) (*domain.User, error) {
+	user, err := d.userService.GetOrCreateUser(ctx, externalID, domain.UserSourceTelegram)
+	if err != nil {
+		return nil, fmt.Errorf("failed to start telegram user: %w", err)
 	}
 	return user, nil
 }
