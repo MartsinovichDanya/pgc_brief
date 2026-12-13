@@ -36,6 +36,12 @@ type TaskRepository interface {
 	ClaimPending(ctx context.Context, limit int) ([]domain.ProcessingTask, error)
 }
 
+// MeetingTaskTxRepository описывает транзакционные операции со встречами и задачами.
+type MeetingTaskTxRepository interface {
+	CreateMeetingWithTask(ctx context.Context, meeting *domain.Meeting, task *domain.ProcessingTask) error
+	DeleteMeetingCascade(ctx context.Context, meetingID, userID string) error
+}
+
 // TranscriptionRepository описывает операции с транскрипциями.
 type TranscriptionRepository interface {
 	Save(ctx context.Context, t domain.Transcription) error

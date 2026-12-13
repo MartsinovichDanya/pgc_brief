@@ -77,7 +77,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 
 	// Создание сервисов
 	userService := service.NewUserService(userRepo)
-	meetingService := service.NewMeetingService(meetingRepo, taskRepo, meetingTx)
+	meetingService := service.NewMeetingService(meetingRepo, taskRepo, meetingTx).WithLogger(log)
 	processingService := service.NewProcessingService(
 		taskRepo, meetingRepo, transcriptionRepo, summaryRepo,
 		speechClient, llmClient,

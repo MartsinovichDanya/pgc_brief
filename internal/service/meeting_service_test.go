@@ -2,13 +2,16 @@ package service
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
-	"github.com/MartsinovichDanya/pgc_brief/internal/repository/postgres"
 )
 
 // MockMeetingRepository — мок репозитория встреч.
@@ -120,10 +123,25 @@ func (m *MockTaskRepository) ClaimPending(ctx context.Context, limit int) ([]dom
 	return args.Get(0).([]domain.ProcessingTask), args.Error(1)
 }
 
+// MockMeetingTaskTxRepository — мок транзакционного репозитория.
+type MockMeetingTaskTxRepository struct {
+	mock.Mock
+}
+
+func (m *MockMeetingTaskTxRepository) CreateMeetingWithTask(ctx context.Context, meeting *domain.Meeting, task *domain.ProcessingTask) error {
+	args := m.Called(ctx, meeting, task)
+	return args.Error(0)
+}
+
+func (m *MockMeetingTaskTxRepository) DeleteMeetingCascade(ctx context.Context, meetingID, userID string) error {
+	args := m.Called(ctx, meetingID, userID)
+	return args.Error(0)
+}
+
 func TestMeetingService_GetMeeting_AccessDenied(t *testing.T) {
 	mockMeetingRepo := new(MockMeetingRepository)
 	mockTaskRepo := new(MockTaskRepository)
-	mockMeetingTx := &postgres.MeetingTaskTx{}
+	mockMeetingTx := new(MockMeetingTaskTxRepository)
 
 	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
 
@@ -143,7 +161,7 @@ func TestMeetingService_GetMeeting_AccessDenied(t *testing.T) {
 func TestMeetingService_GetMeeting_Success(t *testing.T) {
 	mockMeetingRepo := new(MockMeetingRepository)
 	mockTaskRepo := new(MockTaskRepository)
-	mockMeetingTx := &postgres.MeetingTaskTx{}
+	mockMeetingTx := new(MockMeetingTaskTxRepository)
 
 	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
 
@@ -167,10 +185,30 @@ func TestMeetingService_GetMeeting_Success(t *testing.T) {
 	assert.Equal(t, userID, meeting.UserID)
 }
 
+func TestMeetingService_LoadMeetingWithTitle_Success(t *testing.T) {
+	mockMeetingRepo := new(MockMeetingRepository)
+	mockTaskRepo := new(MockTaskRepository)
+	mockMeetingTx := new(MockMeetingTaskTxRepository)
+
+	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
+
+	ctx := context.Background()
+	mockMeetingTx.On("CreateMeetingWithTask", ctx, mock.AnythingOfType("*domain.Meeting"), mock.AnythingOfType("*domain.ProcessingTask")).Return(nil)
+
+	meeting, task, err := service.LoadMeetingWithTitle(ctx, "user1", "/uploads/audio.ogg", "  Планерка  ")
+
+	require.NoError(t, err)
+	assert.Equal(t, "Планерка", meeting.Title)
+	assert.Equal(t, "/uploads/audio.ogg", meeting.FileName)
+	assert.Equal(t, meeting.ID, task.MeetingID)
+	assert.Equal(t, domain.TaskStatusCreated, task.Status)
+	mockMeetingTx.AssertExpectations(t)
+}
+
 func TestMeetingService_RenameMeeting_Success(t *testing.T) {
 	mockMeetingRepo := new(MockMeetingRepository)
 	mockTaskRepo := new(MockTaskRepository)
-	mockMeetingTx := &postgres.MeetingTaskTx{}
+	mockMeetingTx := new(MockMeetingTaskTxRepository)
 
 	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
 
@@ -207,7 +245,7 @@ func TestMeetingService_RenameMeeting_Success(t *testing.T) {
 func TestMeetingService_RenameMeeting_EmptyTitle(t *testing.T) {
 	mockMeetingRepo := new(MockMeetingRepository)
 	mockTaskRepo := new(MockTaskRepository)
-	mockMeetingTx := &postgres.MeetingTaskTx{}
+	mockMeetingTx := new(MockMeetingTaskTxRepository)
 
 	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
 
@@ -222,7 +260,7 @@ func TestMeetingService_RenameMeeting_EmptyTitle(t *testing.T) {
 func TestMeetingService_RenameMeeting_AccessDenied(t *testing.T) {
 	mockMeetingRepo := new(MockMeetingRepository)
 	mockTaskRepo := new(MockTaskRepository)
-	mockMeetingTx := &postgres.MeetingTaskTx{}
+	mockMeetingTx := new(MockMeetingTaskTxRepository)
 
 	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
 
@@ -238,4 +276,62 @@ func TestMeetingService_RenameMeeting_AccessDenied(t *testing.T) {
 	assert.Nil(t, meeting)
 	mockMeetingRepo.AssertNotCalled(t, "UpdateTitle", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	mockMeetingRepo.AssertExpectations(t)
+}
+
+func TestMeetingService_DeleteMeeting_RemovesFileAfterDBDelete(t *testing.T) {
+	mockMeetingRepo := new(MockMeetingRepository)
+	mockTaskRepo := new(MockTaskRepository)
+	mockMeetingTx := new(MockMeetingTaskTxRepository)
+
+	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
+
+	tmpFile := filepath.Join(t.TempDir(), "meeting.ogg")
+	require.NoError(t, os.WriteFile(tmpFile, []byte("audio-bytes"), 0o600))
+
+	ctx := context.Background()
+	userID := "user1"
+	meetingID := "meeting1"
+
+	mockMeetingRepo.On("GetByIDAndUserID", ctx, meetingID, userID).Return(&domain.Meeting{
+		ID:       meetingID,
+		UserID:   userID,
+		FileName: tmpFile,
+	}, nil).Once()
+	mockMeetingTx.On("DeleteMeetingCascade", ctx, meetingID, userID).Return(nil).Once()
+
+	err := service.DeleteMeeting(ctx, userID, meetingID)
+
+	require.NoError(t, err)
+	assert.NoFileExists(t, tmpFile)
+	mockMeetingRepo.AssertExpectations(t)
+	mockMeetingTx.AssertExpectations(t)
+}
+
+func TestMeetingService_DeleteMeeting_DBError_KeepsFile(t *testing.T) {
+	mockMeetingRepo := new(MockMeetingRepository)
+	mockTaskRepo := new(MockTaskRepository)
+	mockMeetingTx := new(MockMeetingTaskTxRepository)
+
+	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
+
+	tmpFile := filepath.Join(t.TempDir(), "meeting.ogg")
+	require.NoError(t, os.WriteFile(tmpFile, []byte("audio-bytes"), 0o600))
+
+	ctx := context.Background()
+	userID := "user1"
+	meetingID := "meeting1"
+
+	mockMeetingRepo.On("GetByIDAndUserID", ctx, meetingID, userID).Return(&domain.Meeting{
+		ID:       meetingID,
+		UserID:   userID,
+		FileName: tmpFile,
+	}, nil).Once()
+	mockMeetingTx.On("DeleteMeetingCascade", ctx, meetingID, userID).Return(errors.New("db failure")).Once()
+
+	err := service.DeleteMeeting(ctx, userID, meetingID)
+
+	require.Error(t, err)
+	assert.FileExists(t, tmpFile)
+	mockMeetingRepo.AssertExpectations(t)
+	mockMeetingTx.AssertExpectations(t)
 }

@@ -4,34 +4,45 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
 	"github.com/MartsinovichDanya/pgc_brief/internal/repository"
-	"github.com/MartsinovichDanya/pgc_brief/internal/repository/postgres"
 )
 
 // MeetingService предоставляет бизнес-логику для работы с встречами.
 type MeetingService struct {
 	meetingRepo repository.MeetingRepository
 	taskRepo    repository.TaskRepository
-	meetingTx   *postgres.MeetingTaskTx
+	meetingTx   repository.MeetingTaskTxRepository
+	logger      *zap.Logger
 }
 
 // NewMeetingService создаёт новый сервис встреч.
 func NewMeetingService(
 	meetingRepo repository.MeetingRepository,
 	taskRepo repository.TaskRepository,
-	meetingTx *postgres.MeetingTaskTx,
+	meetingTx repository.MeetingTaskTxRepository,
 ) *MeetingService {
 	return &MeetingService{
 		meetingRepo: meetingRepo,
 		taskRepo:    taskRepo,
 		meetingTx:   meetingTx,
+		logger:      zap.NewNop(),
 	}
+}
+
+// WithLogger подключает логгер к сервису встреч.
+func (s *MeetingService) WithLogger(logger *zap.Logger) *MeetingService {
+	if logger != nil {
+		s.logger = logger
+	}
+	return s
 }
 
 // LoadMeeting создаёт новую встречу и задачу обработки.
@@ -117,11 +128,28 @@ func (s *MeetingService) ListMeetings(ctx context.Context, userID string, limit,
 	return meetings, total, nil
 }
 
-// DeleteMeeting удаляет встречу с проверкой прав доступа.
+// DeleteMeeting удаляет встречу из БД (с проверкой прав) и очищает исходный файл из хранилища.
 func (s *MeetingService) DeleteMeeting(ctx context.Context, userID, meetingID string) error {
+	meeting, err := s.GetMeeting(ctx, userID, meetingID)
+	if err != nil {
+		return err
+	}
+
 	if err := s.meetingTx.DeleteMeetingCascade(ctx, meetingID, userID); err != nil {
 		return fmt.Errorf("failed to delete meeting: %w", err)
 	}
+
+	filePath := strings.TrimSpace(meeting.FileName)
+	if filePath != "" {
+		if rmErr := os.Remove(filePath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			s.logger.Warn("failed to remove meeting file from storage",
+				zap.String("meeting_id", meetingID),
+				zap.String("file_path", filePath),
+				zap.Error(rmErr),
+			)
+		}
+	}
+
 	return nil
 }
 
