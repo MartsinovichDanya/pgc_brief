@@ -12,7 +12,10 @@ import (
 	"github.com/MartsinovichDanya/pgc_brief/internal/repository"
 )
 
-const defaultPollInterval = 2 * time.Second
+const (
+	defaultPollInterval    = 2 * time.Second
+	defaultShutdownTimeout = 15 * time.Second
+)
 
 // TaskItem представляет задачу для обработки.
 type TaskItem struct {
@@ -27,15 +30,21 @@ type ProcessingServiceInterface interface {
 // Pool управляет пулом воркеров для асинхронной обработки задач из PostgreSQL.
 type Pool struct {
 	taskQueue         chan TaskItem
+	queueMu           sync.RWMutex
+	closed            bool
 	notifyCh          chan struct{}
 	pollInterval      time.Duration
 	workers           int
 	processingService ProcessingServiceInterface
 	taskRepo          repository.TaskRepository
 	logger            *zap.Logger
-	wg                sync.WaitGroup
-	ctx               context.Context
-	cancel            context.CancelFunc
+
+	pollerWg   sync.WaitGroup
+	workersWg  sync.WaitGroup
+	pollCtx    context.Context
+	pollCancel context.CancelFunc
+	workCtx    context.Context
+	workCancel context.CancelFunc
 }
 
 // NewPool создаёт новый пул воркеров.
@@ -53,7 +62,8 @@ func NewPool(
 		queueSize = workers
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	pollCtx, pollCancel := context.WithCancel(context.Background())
+	workCtx, workCancel := context.WithCancel(context.Background())
 
 	return &Pool{
 		taskQueue:         make(chan TaskItem, queueSize),
@@ -63,8 +73,10 @@ func NewPool(
 		processingService: processingService,
 		taskRepo:          taskRepo,
 		logger:            logger,
-		ctx:               ctx,
-		cancel:            cancel,
+		pollCtx:           pollCtx,
+		pollCancel:        pollCancel,
+		workCtx:           workCtx,
+		workCancel:        workCancel,
 	}
 }
 
@@ -77,11 +89,11 @@ func (p *Pool) Start() {
 	)
 
 	for i := 0; i < p.workers; i++ {
-		p.wg.Add(1)
+		p.workersWg.Add(1)
 		go p.worker(i)
 	}
 
-	p.wg.Add(1)
+	p.pollerWg.Add(1)
 	go p.poller()
 }
 
@@ -93,21 +105,26 @@ func (p *Pool) Notify() {
 	}
 }
 
-// Submit оставлен для совместимости и добавляет задачу в локальную очередь, если есть место.
+// Submit безопасно добавляет задачу в очередь (синхронизировано с закрытием канала при Shutdown).
 func (p *Pool) Submit(task TaskItem) error {
+	p.queueMu.RLock()
+	defer p.queueMu.RUnlock()
+
+	if p.closed {
+		return fmt.Errorf("pool is shutting down, cannot submit task")
+	}
+
 	select {
 	case p.taskQueue <- task:
 		p.logger.Info("task submitted to queue", zap.String("task_id", task.TaskID))
 		return nil
-	case <-p.ctx.Done():
-		return fmt.Errorf("pool is shutting down, cannot submit task: %w", p.ctx.Err())
 	default:
 		return fmt.Errorf("task queue is full")
 	}
 }
 
 func (p *Pool) poller() {
-	defer p.wg.Done()
+	defer p.pollerWg.Done()
 
 	ticker := time.NewTicker(p.pollInterval)
 	defer ticker.Stop()
@@ -116,7 +133,7 @@ func (p *Pool) poller() {
 
 	for {
 		select {
-		case <-p.ctx.Done():
+		case <-p.pollCtx.Done():
 			p.logger.Info("task poller shutting down")
 			return
 		case <-p.notifyCh:
@@ -128,7 +145,7 @@ func (p *Pool) poller() {
 }
 
 func (p *Pool) pollAndEnqueue() {
-	if p.ctx.Err() != nil {
+	if p.pollCtx.Err() != nil {
 		return
 	}
 
@@ -137,9 +154,9 @@ func (p *Pool) pollAndEnqueue() {
 		return
 	}
 
-	tasks, err := p.taskRepo.ClaimPending(p.ctx, freeSlots)
+	tasks, err := p.taskRepo.ClaimPending(p.pollCtx, freeSlots)
 	if err != nil {
-		if p.ctx.Err() == nil {
+		if p.pollCtx.Err() == nil {
 			p.logger.Error("failed to claim pending tasks", zap.Error(err))
 		}
 		return
@@ -147,94 +164,171 @@ func (p *Pool) pollAndEnqueue() {
 
 	for i := range tasks {
 		taskID := tasks[i].ID
-		select {
-		case p.taskQueue <- TaskItem{TaskID: taskID}:
-			p.logger.Info("task enqueued from database", zap.String("task_id", taskID))
-		case <-p.ctx.Done():
-			// Возвращаем незапущенную задачу обратно в created, чтобы не ждать рестарта.
+		if !p.enqueueFromPoller(taskID) {
+			// Очередь закрыта или поллер остановлен — возвращаем задачу обратно в created.
 			resetCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_ = p.taskRepo.UpdateStatus(resetCtx, taskID, domain.TaskStatusCreated, "")
 			cancel()
-			return
 		}
 	}
 }
 
-// worker — отдельный воркер, обрабатывающий задачи из очереди.
+func (p *Pool) enqueueFromPoller(taskID string) bool {
+	p.queueMu.RLock()
+	defer p.queueMu.RUnlock()
+
+	if p.closed || p.pollCtx.Err() != nil {
+		return false
+	}
+
+	select {
+	case p.taskQueue <- TaskItem{TaskID: taskID}:
+		p.logger.Info("task enqueued from database", zap.String("task_id", taskID))
+		return true
+	default:
+		return false
+	}
+}
+
+// worker — отдельный воркер, обрабатывающий задачи до закрытия и опустошения очереди.
 func (p *Pool) worker(id int) {
-	defer p.wg.Done()
+	defer p.workersWg.Done()
 
 	p.logger.Info("worker started", zap.Int("worker_id", id))
 
-	for {
-		if p.ctx.Err() != nil {
-			p.logger.Info("worker shutting down", zap.Int("worker_id", id))
-			return
+	for task := range p.taskQueue {
+		if p.workCtx.Err() != nil {
+			resetCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = p.taskRepo.UpdateStatus(resetCtx, task.TaskID, domain.TaskStatusCreated, "")
+			cancel()
+			continue
 		}
 
-		select {
-		case <-p.ctx.Done():
-			p.logger.Info("worker shutting down", zap.Int("worker_id", id))
-			return
-		case task := <-p.taskQueue:
-			p.logger.Info("processing task",
+		p.logger.Info("processing task",
+			zap.Int("worker_id", id),
+			zap.String("task_id", task.TaskID),
+		)
+
+		if err := p.processingService.ProcessMeeting(p.workCtx, task.TaskID); err != nil {
+			p.logger.Error("task processing failed",
+				zap.Int("worker_id", id),
+				zap.String("task_id", task.TaskID),
+				zap.Error(err),
+			)
+		} else {
+			p.logger.Info("task processing completed",
 				zap.Int("worker_id", id),
 				zap.String("task_id", task.TaskID),
 			)
-
-			if err := p.processingService.ProcessMeeting(p.ctx, task.TaskID); err != nil {
-				p.logger.Error("task processing failed",
-					zap.Int("worker_id", id),
-					zap.String("task_id", task.TaskID),
-					zap.Error(err),
-				)
-			} else {
-				p.logger.Info("task processing completed",
-					zap.Int("worker_id", id),
-					zap.String("task_id", task.TaskID),
-				)
-			}
-
-			// Сразу пробуждаем поллер, если в БД ждут другие задачи.
-			p.Notify()
 		}
+
+		// Сразу пробуждаем поллер, если в БД ждут другие задачи.
+		p.Notify()
+	}
+
+	p.logger.Info("worker shutting down", zap.Int("worker_id", id))
+}
+
+// Shutdown корректно завершает работу пула со стандартным тайм-аутом.
+func (p *Pool) Shutdown() {
+	p.ShutdownWithTimeout(defaultShutdownTimeout)
+}
+
+// ShutdownWithTimeout прекращает приём новых задач, ждёт завершения текущих до timeout, затем принудительно отменяет workCtx.
+func (p *Pool) ShutdownWithTimeout(timeout time.Duration) {
+	p.logger.Info("shutting down worker pool", zap.Duration("timeout", timeout))
+
+	// 1. Останавливаем поллер, чтобы новые задачи из БД больше не выбирались.
+	p.pollCancel()
+	p.pollerWg.Wait()
+
+	// 2. Синхронно с Submit закрываем очередь.
+	p.queueMu.Lock()
+	if !p.closed {
+		p.closed = true
+		close(p.taskQueue)
+	}
+	p.queueMu.Unlock()
+
+	// 3. Ждём завершения уже выполняющихся и принятых в очередь задач в пределах тайм-аута.
+	done := make(chan struct{})
+	go func() {
+		p.workersWg.Wait()
+		close(done)
+	}()
+
+	if timeout <= 0 {
+		p.workCancel()
+		<-done
+		p.logger.Info("worker pool shutdown complete after immediate cancel")
+		return
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-done:
+		p.workCancel()
+		p.logger.Info("worker pool shutdown complete")
+	case <-timer.C:
+		p.logger.Warn("worker pool shutdown timeout exceeded, cancelling active tasks",
+			zap.Duration("timeout", timeout),
+		)
+		p.workCancel()
+		<-done
+		p.logger.Info("worker pool shutdown complete after cancel")
 	}
 }
 
-// Shutdown корректно завершает работу пула.
-func (p *Pool) Shutdown() {
-	p.logger.Info("shutting down worker pool")
-	p.cancel()
-	p.wg.Wait()
-	p.logger.Info("worker pool shutdown complete")
-}
-
-// RecoverPendingTasks восстанавливает зависшие задачи после аварийного завершения.
+// RecoverPendingTasks восстанавливает незавершённые задачи из всех нетерминальных состояний.
 func (p *Pool) RecoverPendingTasks(ctx context.Context) error {
 	p.logger.Info("recovering pending tasks")
 
-	tasks, err := p.taskRepo.GetByStatus(ctx, domain.TaskStatusProcessing)
-	if err != nil {
-		return fmt.Errorf("failed to get pending tasks: %w", err)
+	inFlightStatuses := []domain.TaskStatus{
+		domain.TaskStatusProcessing,
+		domain.TaskStatusTranscribed,
+		domain.TaskStatusSummarized,
 	}
 
-	if len(tasks) == 0 {
+	recovered := 0
+	for _, status := range inFlightStatuses {
+		tasks, err := p.taskRepo.GetByStatus(ctx, status)
+		if err != nil {
+			return fmt.Errorf("failed to get tasks with status %s: %w", status, err)
+		}
+
+		for _, task := range tasks {
+			if updateErr := p.taskRepo.UpdateStatus(ctx, task.ID, domain.TaskStatusCreated, ""); updateErr != nil {
+				p.logger.Error("failed to reset task status",
+					zap.String("task_id", task.ID),
+					zap.String("from_status", string(status)),
+					zap.Error(updateErr),
+				)
+				continue
+			}
+			recovered++
+			p.logger.Info("task reset to created for recovery",
+				zap.String("task_id", task.ID),
+				zap.String("from_status", string(status)),
+			)
+		}
+	}
+
+	createdTasks, err := p.taskRepo.GetByStatus(ctx, domain.TaskStatusCreated)
+	if err != nil {
+		return fmt.Errorf("failed to get created tasks: %w", err)
+	}
+
+	if recovered == 0 && len(createdTasks) == 0 {
 		p.logger.Info("no pending tasks to recover")
 		return nil
 	}
 
-	p.logger.Info("found pending tasks to recover", zap.Int("count", len(tasks)))
-
-	for _, task := range tasks {
-		if err := p.taskRepo.UpdateStatus(ctx, task.ID, domain.TaskStatusCreated, ""); err != nil {
-			p.logger.Error("failed to reset task status",
-				zap.String("task_id", task.ID),
-				zap.Error(err),
-			)
-			continue
-		}
-		p.logger.Info("task reset to created for recovery", zap.String("task_id", task.ID))
-	}
+	p.logger.Info("pending tasks ready for recovery",
+		zap.Int("reset_count", recovered),
+		zap.Int("total_created", len(createdTasks)),
+	)
 
 	p.Notify()
 	return nil

@@ -148,7 +148,6 @@ func TestWorkerPool_PollsFromDB_WithBoundedQueue(t *testing.T) {
 	mockSvc := &mockProcessingService{delay: 30 * time.Millisecond}
 	mockRepo := &mockTaskRepository{}
 
-	// В БД 7 задач, а размер канала всего 2 — все задачи должны обработаться без потерь.
 	for i := 0; i < 7; i++ {
 		require.NoError(t, mockRepo.Create(context.Background(), &domain.ProcessingTask{
 			ID:     fmt.Sprintf("db-task-%d", i),
@@ -174,25 +173,46 @@ func TestWorkerPool_RecoverPendingTasks(t *testing.T) {
 	mockSvc := &mockProcessingService{delay: 20 * time.Millisecond}
 	mockRepo := &mockTaskRepository{}
 
-	for i := 0; i < 2; i++ {
+	nonTerminal := []domain.TaskStatus{
+		domain.TaskStatusCreated,
+		domain.TaskStatusProcessing,
+		domain.TaskStatusTranscribed,
+		domain.TaskStatusSummarized,
+	}
+	for i, st := range nonTerminal {
 		require.NoError(t, mockRepo.Create(context.Background(), &domain.ProcessingTask{
-			ID:     fmt.Sprintf("stuck-task-%d", i),
-			Status: domain.TaskStatusProcessing,
+			ID:     fmt.Sprintf("pending-%d", i),
+			Status: st,
 		}))
 	}
 
-	pool := NewPool(2, 4, mockSvc, mockRepo, logger)
+	// Терминальные задачи не должны попасть в обработку.
+	for i, st := range []domain.TaskStatus{domain.TaskStatusCompleted, domain.TaskStatusFailed} {
+		require.NoError(t, mockRepo.Create(context.Background(), &domain.ProcessingTask{
+			ID:     fmt.Sprintf("terminal-%d", i),
+			Status: st,
+		}))
+	}
+
+	pool := NewPool(2, 6, mockSvc, mockRepo, logger)
 	require.NoError(t, pool.RecoverPendingTasks(context.Background()))
 
 	pool.Start()
 	defer pool.Shutdown()
 
 	require.Eventually(t, func() bool {
-		return mockSvc.processCount.Load() == 2
+		return mockSvc.processCount.Load() == int32(len(nonTerminal))
 	}, 2*time.Second, 20*time.Millisecond)
+
+	// Убеждаемся, что терминальные задачи не изменили статус.
+	for i, st := range []domain.TaskStatus{domain.TaskStatusCompleted, domain.TaskStatusFailed} {
+		task, err := mockRepo.GetByID(context.Background(), fmt.Sprintf("terminal-%d", i))
+		require.NoError(t, err)
+		assert.Equal(t, st, task.Status)
+	}
 }
 
-func TestWorkerPool_GracefulShutdown(t *testing.T) {
+func TestWorkerPool_GracefulShutdown_CompletesAcceptedTasks(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	logger, _ := zap.NewDevelopment()
@@ -206,6 +226,80 @@ func TestWorkerPool_GracefulShutdown(t *testing.T) {
 		require.NoError(t, pool.Submit(TaskItem{TaskID: fmt.Sprintf("task-%d", i)}))
 	}
 
+	// Все 5 задач, уже принятых в очередь, должны доработать до выхода Shutdown.
 	pool.Shutdown()
-	assert.LessOrEqual(t, mockSvc.processCount.Load(), int32(5))
+	assert.Equal(t, int32(5), mockSvc.processCount.Load())
+}
+
+func TestWorkerPool_ShutdownTimeout_CancelsLongRunningTasks(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	logger, _ := zap.NewDevelopment()
+	mockSvc := &mockProcessingService{delay: 5 * time.Second}
+	mockRepo := &mockTaskRepository{}
+
+	pool := NewPool(1, 2, mockSvc, mockRepo, logger)
+	pool.Start()
+
+	require.NoError(t, pool.Submit(TaskItem{TaskID: "slow-task"}))
+
+	require.Eventually(t, func() bool {
+		return mockSvc.processCount.Load() == 1
+	}, time.Second, 10*time.Millisecond)
+
+	start := time.Now()
+	pool.ShutdownWithTimeout(80 * time.Millisecond)
+	elapsed := time.Since(start)
+
+	assert.Less(t, elapsed, time.Second)
+}
+
+func TestWorkerPool_ConcurrentSubmitAndShutdown(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	logger, _ := zap.NewDevelopment()
+	mockSvc := &mockProcessingService{delay: 5 * time.Millisecond}
+	mockRepo := &mockTaskRepository{}
+
+	pool := NewPool(4, 16, mockSvc, mockRepo, logger)
+	pool.Start()
+
+	const producers = 12
+	var wg sync.WaitGroup
+	stopProducers := make(chan struct{})
+
+	for p := 0; p < producers; p++ {
+		wg.Add(1)
+		go func(pid int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stopProducers:
+					return
+				default:
+					err := pool.Submit(TaskItem{TaskID: fmt.Sprintf("p%d-t%d", pid, i)})
+					if err != nil {
+						// Ожидаемо при переполнении очереди или после начала Shutdown.
+						time.Sleep(time.Millisecond)
+					}
+				}
+			}
+		}(p)
+	}
+
+	// Даём продюсерам поработать и конкурентно останавливаем пул.
+	time.Sleep(25 * time.Millisecond)
+	assert.NotPanics(t, func() {
+		pool.Shutdown()
+	})
+
+	close(stopProducers)
+	wg.Wait()
+
+	// Повторный Shutdown тоже должен быть безопасным, а Submit после закрытия — возвращать ошибку без паники.
+	assert.NotPanics(t, func() {
+		pool.Shutdown()
+		err := pool.Submit(TaskItem{TaskID: "after-shutdown"})
+		assert.Error(t, err)
+	})
 }
