@@ -40,6 +40,8 @@ type TaskRepository interface {
 type MeetingTaskTxRepository interface {
 	CreateMeetingWithTask(ctx context.Context, meeting *domain.Meeting, task *domain.ProcessingTask) error
 	DeleteMeetingCascade(ctx context.Context, meetingID, userID string) error
+	UpdateStatuses(ctx context.Context, taskID, meetingID string, status domain.TaskStatus, errMsg string) error
+	RetryMeetingTx(ctx context.Context, userID, meetingID string, newTask *domain.ProcessingTask) error
 }
 
 // TranscriptionRepository описывает операции с транскрипциями.

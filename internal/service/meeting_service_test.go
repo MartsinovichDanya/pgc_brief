@@ -138,6 +138,16 @@ func (m *MockMeetingTaskTxRepository) DeleteMeetingCascade(ctx context.Context, 
 	return args.Error(0)
 }
 
+func (m *MockMeetingTaskTxRepository) UpdateStatuses(ctx context.Context, taskID, meetingID string, status domain.TaskStatus, errMsg string) error {
+	args := m.Called(ctx, taskID, meetingID, status, errMsg)
+	return args.Error(0)
+}
+
+func (m *MockMeetingTaskTxRepository) RetryMeetingTx(ctx context.Context, userID, meetingID string, newTask *domain.ProcessingTask) error {
+	args := m.Called(ctx, userID, meetingID, newTask)
+	return args.Error(0)
+}
+
 func TestMeetingService_GetMeeting_AccessDenied(t *testing.T) {
 	mockMeetingRepo := new(MockMeetingRepository)
 	mockTaskRepo := new(MockTaskRepository)
