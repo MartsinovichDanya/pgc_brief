@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
@@ -62,13 +63,31 @@ func NewServer(
 	return s
 }
 
-// Start запускает HTTP сервер.
-func (s *Server) Start() error {
-	s.logger.Info("starting HTTP server", zap.String("addr", s.httpServer.Addr))
-	if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+// Listen открывает TCP-сокет для HTTP сервера.
+func (s *Server) Listen() (net.Listener, error) {
+	ln, err := net.Listen("tcp", s.httpServer.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("HTTP server listen %s: %w", s.httpServer.Addr, err)
+	}
+	return ln, nil
+}
+
+// Serve запускает обработку запросов на открытом listener.
+func (s *Server) Serve(ln net.Listener) error {
+	s.logger.Info("starting HTTP server", zap.String("addr", ln.Addr().String()))
+	if err := s.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("HTTP server error: %w", err)
 	}
 	return nil
+}
+
+// Start запускает HTTP сервер (блокирующий вызов).
+func (s *Server) Start() error {
+	ln, err := s.Listen()
+	if err != nil {
+		return err
+	}
+	return s.Serve(ln)
 }
 
 // Shutdown корректно завершает работу HTTP сервера.

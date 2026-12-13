@@ -23,12 +23,9 @@ func main() {
 	if envPath, ok := os.LookupEnv("CONFIG_PATH"); ok {
 		configPath = envPath
 	}
-	// Загрузка конфигурации
-	if envPath, ok := os.LookupEnv("CONFIG_PATH"); ok {
-		configPath = envPath
-	}
-	cfg, err := config.Load(configPath)
 
+	// Загрузка конфигурации
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		panic("failed to load config: " + err.Error())
 	}
@@ -43,16 +40,26 @@ func main() {
 	ctx := context.Background()
 	if err := application.Start(ctx); err != nil {
 		application.Logger.Error("failed to start application", zap.Error(err))
+		application.Shutdown()
 		os.Exit(1)
 	}
 
-	// Ожидание сигнала завершения
+	// Ожидание сигнала завершения или критической ошибки сервера
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-quit
 
-	application.Logger.Info("received shutdown signal", zap.String("signal", sig.String()))
+	exitCode := 0
+	select {
+	case sig := <-quit:
+		application.Logger.Info("received shutdown signal", zap.String("signal", sig.String()))
+	case srvErr := <-application.Err():
+		application.Logger.Error("application stopped due to runtime error", zap.Error(srvErr))
+		exitCode = 1
+	}
 
 	// Graceful shutdown
 	application.Shutdown()
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }
