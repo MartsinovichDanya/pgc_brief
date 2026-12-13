@@ -39,6 +39,9 @@ func (m *MockMeetingRepository) GetByIDAndUserID(ctx context.Context, id, userID
 
 func (m *MockMeetingRepository) ListByUserID(ctx context.Context, userID string, limit, offset int) ([]domain.Meeting, int, error) {
 	args := m.Called(ctx, userID, limit, offset)
+	if args.Get(0) == nil {
+		return nil, args.Int(1), args.Error(2)
+	}
 	return args.Get(0).([]domain.Meeting), args.Int(1), args.Error(2)
 }
 
@@ -59,6 +62,9 @@ func (m *MockMeetingRepository) DeleteByUserID(ctx context.Context, id, userID s
 
 func (m *MockMeetingRepository) Search(ctx context.Context, userID, query string) ([]domain.Meeting, error) {
 	args := m.Called(ctx, userID, query)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
 	return args.Get(0).([]domain.Meeting), args.Error(1)
 }
 
@@ -100,13 +106,24 @@ func (m *MockTaskRepository) UpdateStatus(ctx context.Context, id string, status
 
 func (m *MockTaskRepository) GetByStatus(ctx context.Context, status domain.TaskStatus) ([]domain.ProcessingTask, error) {
 	args := m.Called(ctx, status)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]domain.ProcessingTask), args.Error(1)
+}
+
+func (m *MockTaskRepository) ClaimPending(ctx context.Context, limit int) ([]domain.ProcessingTask, error) {
+	args := m.Called(ctx, limit)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
 	return args.Get(0).([]domain.ProcessingTask), args.Error(1)
 }
 
 func TestMeetingService_GetMeeting_AccessDenied(t *testing.T) {
 	mockMeetingRepo := new(MockMeetingRepository)
 	mockTaskRepo := new(MockTaskRepository)
-	mockMeetingTx := &postgres.MeetingTaskTx{} // Можно создать мок, если нужно
+	mockMeetingTx := &postgres.MeetingTaskTx{}
 
 	service := NewMeetingService(mockMeetingRepo, mockTaskRepo, mockMeetingTx)
 

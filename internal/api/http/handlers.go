@@ -651,7 +651,12 @@ func (h *Handlers) HandleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	summary, _ := h.dispatcher.GetSummary(r.Context(), meetingID)
+	summary, sErr := h.dispatcher.GetSummary(r.Context(), meetingID)
+	if sErr != nil && !errors.Is(sErr, domain.ErrNotFound) {
+		h.logger.Error("failed to get summary for export", zap.Error(sErr))
+		h.respondError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 
 	var content strings.Builder
 	content.WriteString("=== ТРАНСКРИПЦИЯ ВСТРЕЧИ ===\n")

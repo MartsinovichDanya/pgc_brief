@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
@@ -81,9 +82,8 @@ func (d *Dispatcher) HandleLoadWithTitle(ctx context.Context, userID, fileName, 
 		return nil, nil, fmt.Errorf("failed to load meeting: %w", err)
 	}
 
-	if err := d.workerPool.Submit(worker.TaskItem{TaskID: task.ID}); err != nil {
-		return nil, nil, fmt.Errorf("failed to submit task: %w", err)
-	}
+	// Задача надёжно сохранена в PostgreSQL; уведомляем поллер для немедленной обработки.
+	d.workerPool.Notify()
 
 	return meeting, task, nil
 }
@@ -115,7 +115,7 @@ func (d *Dispatcher) HandleStatus(ctx context.Context, userID, meetingID string)
 	return task, nil
 }
 
-// HandleGet возвращает транскрипцию встречи.
+// HandleGet возвращает встречу.
 func (d *Dispatcher) HandleGet(ctx context.Context, userID, meetingID string) (*domain.Meeting, error) {
 	meeting, err := d.meetingService.GetMeeting(ctx, userID, meetingID)
 	if err != nil {
@@ -169,7 +169,6 @@ func (d *Dispatcher) GetSummary(ctx context.Context, meetingID string) (*domain.
 
 // HandleGetFull возвращает полную информацию о встрече: встречу + транскрипцию + выжимку.
 func (d *Dispatcher) HandleGetFull(ctx context.Context, userID, meetingID string) (*MeetingFullResponse, error) {
-	// Получаем встречу с проверкой прав
 	meeting, err := d.meetingService.GetMeeting(ctx, userID, meetingID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get meeting: %w", err)
@@ -179,14 +178,18 @@ func (d *Dispatcher) HandleGetFull(ctx context.Context, userID, meetingID string
 		Meeting: meeting,
 	}
 
-	// Получаем транскрипцию (если есть)
 	transcription, tErr := d.transcriptionRepo.GetByMeetingID(ctx, meetingID)
+	if tErr != nil && !errors.Is(tErr, domain.ErrNotFound) {
+		return nil, fmt.Errorf("failed to get transcription: %w", tErr)
+	}
 	if tErr == nil {
 		resp.Transcription = transcription
 	}
 
-	// Получаем выжимку (если есть)
 	summary, sErr := d.summaryRepo.GetByMeetingID(ctx, meetingID)
+	if sErr != nil && !errors.Is(sErr, domain.ErrNotFound) {
+		return nil, fmt.Errorf("failed to get summary: %w", sErr)
+	}
 	if sErr == nil {
 		resp.Summary = summary
 	}
@@ -201,10 +204,8 @@ func (d *Dispatcher) HandleRetry(ctx context.Context, userID, meetingID string) 
 		return nil, fmt.Errorf("failed to retry: %w", err)
 	}
 
-	// Отправляем задачу в worker pool
-	if err := d.workerPool.Submit(worker.TaskItem{TaskID: task.ID}); err != nil {
-		return nil, fmt.Errorf("failed to submit task: %w", err)
-	}
+	// Новая задача уже в PostgreSQL в статусе created; уведомляем поллер.
+	d.workerPool.Notify()
 
 	return task, nil
 }

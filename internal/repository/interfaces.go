@@ -33,6 +33,7 @@ type TaskRepository interface {
 	GetByID(ctx context.Context, id string) (*domain.ProcessingTask, error)
 	UpdateStatus(ctx context.Context, id string, status domain.TaskStatus, errMsg string) error
 	GetByStatus(ctx context.Context, status domain.TaskStatus) ([]domain.ProcessingTask, error)
+	ClaimPending(ctx context.Context, limit int) ([]domain.ProcessingTask, error)
 }
 
 // TranscriptionRepository описывает операции с транскрипциями.
