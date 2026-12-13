@@ -394,11 +394,11 @@ go tool cover -html coverage.out -o coverage.html
 
 ### Speech-клиент
 
-| Провайдер | Конфиг | Возможности / параметры | Статус |
-|-----------|--------|-------------------------|--------|
-| `mock` | `speech.provider: mock` | Тестовая заглушка (`transcription`, `delay`) | ✅ Рабочий |
-| `salutespeech` | `speech.provider: salutespeech` | Интеграция с SaluteSpeech REST API (`api_key`, `scope`, `base_url`, `ca_cert`) | ✅ Рабочий |
-| `local` (Whisper/Vosk) | `speech.provider: local` | Локальное распознавание речи | 🔸 Заготовка |
+| Провайдер                    | Конфиг | Возможности / параметры | Статус |
+|------------------------------|--------|-------------------------|--------|
+| `mock`                       | `speech.provider: mock` | Тестовая заглушка (`transcription`, `delay`) | ✅ Рабочий |
+| `salutespeech`               | `speech.provider: salutespeech` | Интеграция с SaluteSpeech REST API (`api_key`, `scope`, `base_url`, `ca_cert`) | ✅ Рабочий |
+| `local` (Whisper.cpp server) | `speech.provider: local` | Локальное распознавание речи | ✅ Рабочий |
 
 ### LLM-клиент
 
@@ -463,6 +463,5 @@ pgc_brief/
 
 ## 📝 Направления развития
 
-- Локальное распознавание речи (Whisper/Vosk)
 - Rate limiting для API
 - Метрики и tracing (Prometheus, Jaeger)
