@@ -55,7 +55,7 @@ type TranscriptionRepository interface {
 type SummaryRepository interface {
 	Save(ctx context.Context, s domain.Summary) error
 	GetByMeetingID(ctx context.Context, meetingID string) (*domain.Summary, error)
-	GetAllByUserID(ctx context.Context, userID string) ([]domain.Summary, error)
+	GetAllByUserID(ctx context.Context, userID string, limit int) ([]domain.Summary, error)
 }
 
 // ChatMessageRepository описывает операции с сообщениями чата.

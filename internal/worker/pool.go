@@ -19,7 +19,8 @@ const (
 
 // TaskItem представляет задачу для обработки.
 type TaskItem struct {
-	TaskID string
+	TaskID    string
+	MeetingID string
 }
 
 // ProcessingServiceInterface описывает интерфейс для обработки задач.
@@ -37,6 +38,7 @@ type Pool struct {
 	workers           int
 	processingService ProcessingServiceInterface
 	taskRepo          repository.TaskRepository
+	meetingTx         repository.MeetingTaskTxRepository
 	logger            *zap.Logger
 
 	pollerWg   sync.WaitGroup
@@ -53,6 +55,7 @@ func NewPool(
 	queueSize int,
 	processingService ProcessingServiceInterface,
 	taskRepo repository.TaskRepository,
+	meetingTx repository.MeetingTaskTxRepository,
 	logger *zap.Logger,
 ) *Pool {
 	if workers <= 0 {
@@ -72,6 +75,7 @@ func NewPool(
 		workers:           workers,
 		processingService: processingService,
 		taskRepo:          taskRepo,
+		meetingTx:         meetingTx,
 		logger:            logger,
 		pollCtx:           pollCtx,
 		pollCancel:        pollCancel,
@@ -163,17 +167,17 @@ func (p *Pool) pollAndEnqueue() {
 	}
 
 	for i := range tasks {
-		taskID := tasks[i].ID
-		if !p.enqueueFromPoller(taskID) {
-			// Очередь закрыта или поллер остановлен — возвращаем задачу обратно в created.
+		t := tasks[i]
+		if !p.enqueueFromPoller(t.ID, t.MeetingID) {
+			// Очередь закрыта или поллер остановлен — возвращаем задачу и встречу обратно в created.
 			resetCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = p.taskRepo.UpdateStatus(resetCtx, taskID, domain.TaskStatusCreated, "")
+			p.resetTaskAndMeeting(resetCtx, t.ID, t.MeetingID)
 			cancel()
 		}
 	}
 }
 
-func (p *Pool) enqueueFromPoller(taskID string) bool {
+func (p *Pool) enqueueFromPoller(taskID, meetingID string) bool {
 	p.queueMu.RLock()
 	defer p.queueMu.RUnlock()
 
@@ -182,8 +186,11 @@ func (p *Pool) enqueueFromPoller(taskID string) bool {
 	}
 
 	select {
-	case p.taskQueue <- TaskItem{TaskID: taskID}:
-		p.logger.Info("task enqueued from database", zap.String("task_id", taskID))
+	case p.taskQueue <- TaskItem{TaskID: taskID, MeetingID: meetingID}:
+		p.logger.Info("task enqueued from database",
+			zap.String("task_id", taskID),
+			zap.String("meeting_id", meetingID),
+		)
 		return true
 	default:
 		return false
@@ -199,7 +206,7 @@ func (p *Pool) worker(id int) {
 	for task := range p.taskQueue {
 		if p.workCtx.Err() != nil {
 			resetCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = p.taskRepo.UpdateStatus(resetCtx, task.TaskID, domain.TaskStatusCreated, "")
+			p.resetTaskAndMeeting(resetCtx, task.TaskID, task.MeetingID)
 			cancel()
 			continue
 		}
@@ -227,6 +234,26 @@ func (p *Pool) worker(id int) {
 	}
 
 	p.logger.Info("worker shutting down", zap.Int("worker_id", id))
+}
+
+func (p *Pool) resetTaskAndMeeting(ctx context.Context, taskID, meetingID string) {
+	if p.meetingTx != nil && meetingID != "" {
+		if err := p.meetingTx.UpdateStatuses(ctx, taskID, meetingID, domain.TaskStatusCreated, ""); err != nil {
+			p.logger.Error("failed to reset task and meeting status",
+				zap.String("task_id", taskID),
+				zap.String("meeting_id", meetingID),
+				zap.Error(err),
+			)
+		}
+		return
+	}
+
+	if err := p.taskRepo.UpdateStatus(ctx, taskID, domain.TaskStatusCreated, ""); err != nil {
+		p.logger.Error("failed to reset task status",
+			zap.String("task_id", taskID),
+			zap.Error(err),
+		)
+	}
 }
 
 // Shutdown корректно завершает работу пула со стандартным тайм-аутом.
@@ -281,7 +308,8 @@ func (p *Pool) ShutdownWithTimeout(timeout time.Duration) {
 	}
 }
 
-// RecoverPendingTasks восстанавливает незавершённые задачи из всех нетерминальных состояний.
+// RecoverPendingTasks восстанавливает незавершённые задачи из всех нетерминальных состояний
+// и синхронно сбрасывает статус соответствующих встреч в created.
 func (p *Pool) RecoverPendingTasks(ctx context.Context) error {
 	p.logger.Info("recovering pending tasks")
 
@@ -299,17 +327,26 @@ func (p *Pool) RecoverPendingTasks(ctx context.Context) error {
 		}
 
 		for _, task := range tasks {
-			if updateErr := p.taskRepo.UpdateStatus(ctx, task.ID, domain.TaskStatusCreated, ""); updateErr != nil {
-				p.logger.Error("failed to reset task status",
+			var resetErr error
+			if p.meetingTx != nil && task.MeetingID != "" {
+				resetErr = p.meetingTx.UpdateStatuses(ctx, task.ID, task.MeetingID, domain.TaskStatusCreated, "")
+			} else {
+				resetErr = p.taskRepo.UpdateStatus(ctx, task.ID, domain.TaskStatusCreated, "")
+			}
+			if resetErr != nil {
+				p.logger.Error("failed to reset task and meeting status",
 					zap.String("task_id", task.ID),
+					zap.String("meeting_id", task.MeetingID),
 					zap.String("from_status", string(status)),
-					zap.Error(updateErr),
+					zap.Error(resetErr),
 				)
 				continue
 			}
+
 			recovered++
-			p.logger.Info("task reset to created for recovery",
+			p.logger.Info("task and meeting reset to created for recovery",
 				zap.String("task_id", task.ID),
+				zap.String("meeting_id", task.MeetingID),
 				zap.String("from_status", string(status)),
 			)
 		}

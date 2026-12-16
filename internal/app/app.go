@@ -92,6 +92,7 @@ func NewApp(cfg *config.Config) (*App, error) {
 		cfg.Worker.QueueSize,
 		processingService,
 		taskRepo,
+		meetingTx,
 		log,
 	)
 

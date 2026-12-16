@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	defaultSummaryFetchLimit  = 50
 	defaultMaxContextMeetings = 10
 	defaultMaxContextRunes    = 12000
 	minRemainingContextRunes  = 200
@@ -30,6 +31,7 @@ type ChatService struct {
 	summaryRepo        repository.SummaryRepository
 	chatRepo           repository.ChatMessageRepository
 	llmClient          llm.Client
+	summaryFetchLimit  int
 	maxContextMeetings int
 	maxContextRunes    int
 }
@@ -48,6 +50,7 @@ func NewChatService(
 		summaryRepo:        summaryRepo,
 		chatRepo:           chatRepo,
 		llmClient:          llmClient,
+		summaryFetchLimit:  defaultSummaryFetchLimit,
 		maxContextMeetings: defaultMaxContextMeetings,
 		maxContextRunes:    defaultMaxContextRunes,
 	}
@@ -145,7 +148,7 @@ func (s *ChatService) buildMeetingContext(ctx context.Context, userID, meetingID
 
 // buildUserContext выбирает наиболее релевантные и свежие выжимки в пределах лимита контекста.
 func (s *ChatService) buildUserContext(ctx context.Context, userID, question string) (string, error) {
-	summaries, err := s.summaryRepo.GetAllByUserID(ctx, userID)
+	summaries, err := s.summaryRepo.GetAllByUserID(ctx, userID, s.summaryFetchLimit)
 	if err != nil {
 		return "", fmt.Errorf("failed to get summaries: %w", err)
 	}

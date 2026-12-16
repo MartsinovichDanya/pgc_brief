@@ -11,6 +11,8 @@ import (
 	"github.com/MartsinovichDanya/pgc_brief/internal/domain"
 )
 
+const defaultSummariesLimit = 50
+
 // SummaryRepo — реализация SummaryRepository для PostgreSQL.
 type SummaryRepo struct {
 	db *sqlx.DB
@@ -54,17 +56,22 @@ func (r *SummaryRepo) GetByMeetingID(ctx context.Context, meetingID string) (*do
 	return &s, nil
 }
 
-// GetAllByUserID возвращает все выжимки встреч пользователя.
-func (r *SummaryRepo) GetAllByUserID(ctx context.Context, userID string) ([]domain.Summary, error) {
+// GetAllByUserID возвращает до limit последних выжимок встреч пользователя (от новых к старым).
+func (r *SummaryRepo) GetAllByUserID(ctx context.Context, userID string, limit int) ([]domain.Summary, error) {
+	if limit <= 0 {
+		limit = defaultSummariesLimit
+	}
+
 	query := `
 		SELECT s.id, s.meeting_id, s.text, s.created_at
 		FROM summaries s
 		JOIN meetings m ON m.id = s.meeting_id
 		WHERE m.user_id = $1
 		ORDER BY s.created_at DESC
+		LIMIT $2
 	`
 	var summaries []domain.Summary
-	if err := r.db.SelectContext(ctx, &summaries, query, userID); err != nil {
+	if err := r.db.SelectContext(ctx, &summaries, query, userID, limit); err != nil {
 		return nil, fmt.Errorf("failed to get summaries by user_id: %w", err)
 	}
 	return summaries, nil

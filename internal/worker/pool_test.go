@@ -120,14 +120,63 @@ func (m *mockTaskRepository) ClaimPending(ctx context.Context, limit int) ([]dom
 	return claimed, nil
 }
 
+type statusUpdateCall struct {
+	taskID    string
+	meetingID string
+	status    domain.TaskStatus
+}
+
+// mockMeetingTaskTx — мок транзакционного репозитория для синхронного обновления статусов задачи и встречи.
+type mockMeetingTaskTx struct {
+	taskRepo        *mockTaskRepository
+	mu              sync.Mutex
+	meetingStatuses map[string]string
+	calls           []statusUpdateCall
+}
+
+func newMockMeetingTaskTx(taskRepo *mockTaskRepository) *mockMeetingTaskTx {
+	return &mockMeetingTaskTx{
+		taskRepo:        taskRepo,
+		meetingStatuses: make(map[string]string),
+	}
+}
+
+func (m *mockMeetingTaskTx) CreateMeetingWithTask(_ context.Context, _ *domain.Meeting, _ *domain.ProcessingTask) error {
+	return nil
+}
+
+func (m *mockMeetingTaskTx) DeleteMeetingCascade(_ context.Context, _, _ string) error {
+	return nil
+}
+
+func (m *mockMeetingTaskTx) UpdateStatuses(ctx context.Context, taskID, meetingID string, status domain.TaskStatus, errMsg string) error {
+	if err := m.taskRepo.UpdateStatus(ctx, taskID, status, errMsg); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.meetingStatuses[meetingID] = string(status)
+	m.calls = append(m.calls, statusUpdateCall{
+		taskID:    taskID,
+		meetingID: meetingID,
+		status:    status,
+	})
+	return nil
+}
+
+func (m *mockMeetingTaskTx) RetryMeetingTx(_ context.Context, _, _ string, _ *domain.ProcessingTask) error {
+	return nil
+}
+
 func TestWorkerPool_ConcurrentProcessing(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	logger, _ := zap.NewDevelopment()
 	mockSvc := &mockProcessingService{delay: 50 * time.Millisecond}
 	mockRepo := &mockTaskRepository{}
+	mockTx := newMockMeetingTaskTx(mockRepo)
 
-	pool := NewPool(3, 10, mockSvc, mockRepo, logger)
+	pool := NewPool(3, 10, mockSvc, mockRepo, mockTx, logger)
 	pool.Start()
 	defer pool.Shutdown()
 
@@ -147,15 +196,17 @@ func TestWorkerPool_PollsFromDB_WithBoundedQueue(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	mockSvc := &mockProcessingService{delay: 30 * time.Millisecond}
 	mockRepo := &mockTaskRepository{}
+	mockTx := newMockMeetingTaskTx(mockRepo)
 
 	for i := 0; i < 7; i++ {
 		require.NoError(t, mockRepo.Create(context.Background(), &domain.ProcessingTask{
-			ID:     fmt.Sprintf("db-task-%d", i),
-			Status: domain.TaskStatusCreated,
+			ID:        fmt.Sprintf("db-task-%d", i),
+			MeetingID: fmt.Sprintf("db-meeting-%d", i),
+			Status:    domain.TaskStatusCreated,
 		}))
 	}
 
-	pool := NewPool(2, 2, mockSvc, mockRepo, logger)
+	pool := NewPool(2, 2, mockSvc, mockRepo, mockTx, logger)
 	pool.Start()
 	defer pool.Shutdown()
 
@@ -172,6 +223,7 @@ func TestWorkerPool_RecoverPendingTasks(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	mockSvc := &mockProcessingService{delay: 20 * time.Millisecond}
 	mockRepo := &mockTaskRepository{}
+	mockTx := newMockMeetingTaskTx(mockRepo)
 
 	nonTerminal := []domain.TaskStatus{
 		domain.TaskStatusCreated,
@@ -180,22 +232,36 @@ func TestWorkerPool_RecoverPendingTasks(t *testing.T) {
 		domain.TaskStatusSummarized,
 	}
 	for i, st := range nonTerminal {
+		meetingID := fmt.Sprintf("meeting-%d", i)
+		mockTx.meetingStatuses[meetingID] = string(st)
 		require.NoError(t, mockRepo.Create(context.Background(), &domain.ProcessingTask{
-			ID:     fmt.Sprintf("pending-%d", i),
-			Status: st,
+			ID:        fmt.Sprintf("pending-%d", i),
+			MeetingID: meetingID,
+			Status:    st,
 		}))
 	}
 
-	// Терминальные задачи не должны попасть в обработку.
+	// Терминальные задачи не должны попасть в обработку и менять статус встречи.
 	for i, st := range []domain.TaskStatus{domain.TaskStatusCompleted, domain.TaskStatusFailed} {
+		meetingID := fmt.Sprintf("terminal-meeting-%d", i)
+		mockTx.meetingStatuses[meetingID] = string(st)
 		require.NoError(t, mockRepo.Create(context.Background(), &domain.ProcessingTask{
-			ID:     fmt.Sprintf("terminal-%d", i),
-			Status: st,
+			ID:        fmt.Sprintf("terminal-%d", i),
+			MeetingID: meetingID,
+			Status:    st,
 		}))
 	}
 
-	pool := NewPool(2, 6, mockSvc, mockRepo, logger)
+	pool := NewPool(2, 6, mockSvc, mockRepo, mockTx, logger)
 	require.NoError(t, pool.RecoverPendingTasks(context.Background()))
+
+	// Сразу после RecoverPendingTasks статусы встреч (и задач) сброшены в created.
+	for i := range nonTerminal {
+		meetingID := fmt.Sprintf("meeting-%d", i)
+		assert.Equal(t, string(domain.TaskStatusCreated), mockTx.meetingStatuses[meetingID])
+	}
+	// Были сброшены именно 3 промежуточных задачи: processing, transcribed, summarized.
+	assert.Len(t, mockTx.calls, 3)
 
 	pool.Start()
 	defer pool.Shutdown()
@@ -204,11 +270,12 @@ func TestWorkerPool_RecoverPendingTasks(t *testing.T) {
 		return mockSvc.processCount.Load() == int32(len(nonTerminal))
 	}, 2*time.Second, 20*time.Millisecond)
 
-	// Убеждаемся, что терминальные задачи не изменили статус.
+	// Убеждаемся, что терминальные задачи и их встречи не изменили статус.
 	for i, st := range []domain.TaskStatus{domain.TaskStatusCompleted, domain.TaskStatusFailed} {
 		task, err := mockRepo.GetByID(context.Background(), fmt.Sprintf("terminal-%d", i))
 		require.NoError(t, err)
 		assert.Equal(t, st, task.Status)
+		assert.Equal(t, string(st), mockTx.meetingStatuses[fmt.Sprintf("terminal-meeting-%d", i)])
 	}
 }
 
@@ -218,15 +285,15 @@ func TestWorkerPool_GracefulShutdown_CompletesAcceptedTasks(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	mockSvc := &mockProcessingService{delay: 50 * time.Millisecond}
 	mockRepo := &mockTaskRepository{}
+	mockTx := newMockMeetingTaskTx(mockRepo)
 
-	pool := NewPool(2, 5, mockSvc, mockRepo, logger)
+	pool := NewPool(2, 5, mockSvc, mockRepo, mockTx, logger)
 	pool.Start()
 
 	for i := 0; i < 5; i++ {
 		require.NoError(t, pool.Submit(TaskItem{TaskID: fmt.Sprintf("task-%d", i)}))
 	}
 
-	// Все 5 задач, уже принятых в очередь, должны доработать до выхода Shutdown.
 	pool.Shutdown()
 	assert.Equal(t, int32(5), mockSvc.processCount.Load())
 }
@@ -237,8 +304,9 @@ func TestWorkerPool_ShutdownTimeout_CancelsLongRunningTasks(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	mockSvc := &mockProcessingService{delay: 5 * time.Second}
 	mockRepo := &mockTaskRepository{}
+	mockTx := newMockMeetingTaskTx(mockRepo)
 
-	pool := NewPool(1, 2, mockSvc, mockRepo, logger)
+	pool := NewPool(1, 2, mockSvc, mockRepo, mockTx, logger)
 	pool.Start()
 
 	require.NoError(t, pool.Submit(TaskItem{TaskID: "slow-task"}))
@@ -260,8 +328,9 @@ func TestWorkerPool_ConcurrentSubmitAndShutdown(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	mockSvc := &mockProcessingService{delay: 5 * time.Millisecond}
 	mockRepo := &mockTaskRepository{}
+	mockTx := newMockMeetingTaskTx(mockRepo)
 
-	pool := NewPool(4, 16, mockSvc, mockRepo, logger)
+	pool := NewPool(4, 16, mockSvc, mockRepo, mockTx, logger)
 	pool.Start()
 
 	const producers = 12
@@ -279,7 +348,6 @@ func TestWorkerPool_ConcurrentSubmitAndShutdown(t *testing.T) {
 				default:
 					err := pool.Submit(TaskItem{TaskID: fmt.Sprintf("p%d-t%d", pid, i)})
 					if err != nil {
-						// Ожидаемо при переполнении очереди или после начала Shutdown.
 						time.Sleep(time.Millisecond)
 					}
 				}
@@ -287,7 +355,6 @@ func TestWorkerPool_ConcurrentSubmitAndShutdown(t *testing.T) {
 		}(p)
 	}
 
-	// Даём продюсерам поработать и конкурентно останавливаем пул.
 	time.Sleep(25 * time.Millisecond)
 	assert.NotPanics(t, func() {
 		pool.Shutdown()
@@ -296,7 +363,6 @@ func TestWorkerPool_ConcurrentSubmitAndShutdown(t *testing.T) {
 	close(stopProducers)
 	wg.Wait()
 
-	// Повторный Shutdown тоже должен быть безопасным, а Submit после закрытия — возвращать ошибку без паники.
 	assert.NotPanics(t, func() {
 		pool.Shutdown()
 		err := pool.Submit(TaskItem{TaskID: "after-shutdown"})
