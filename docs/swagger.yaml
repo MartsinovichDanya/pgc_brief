@@ -1,0 +1,544 @@
+basePath: /api
+definitions:
+  domain.Meeting:
+    properties:
+      createdAt:
+        type: string
+      fileName:
+        type: string
+      id:
+        type: string
+      status:
+        type: string
+      title:
+        type: string
+      updatedAt:
+        type: string
+      userID:
+        type: string
+    type: object
+  domain.ProcessingTask:
+    properties:
+      createdAt:
+        type: string
+      error:
+        type: string
+      id:
+        type: string
+      meetingID:
+        type: string
+      status:
+        $ref: '#/definitions/domain.TaskStatus'
+      updatedAt:
+        type: string
+    type: object
+  domain.Summary:
+    properties:
+      createdAt:
+        type: string
+      id:
+        type: string
+      meetingID:
+        type: string
+      text:
+        type: string
+    type: object
+  domain.TaskStatus:
+    enum:
+    - created
+    - processing
+    - transcribed
+    - summarized
+    - completed
+    - failed
+    type: string
+    x-enum-varnames:
+    - TaskStatusCreated
+    - TaskStatusProcessing
+    - TaskStatusTranscribed
+    - TaskStatusSummarized
+    - TaskStatusCompleted
+    - TaskStatusFailed
+  domain.Transcription:
+    properties:
+      createdAt:
+        type: string
+      id:
+        type: string
+      meetingID:
+        type: string
+      text:
+        type: string
+    type: object
+  domain.User:
+    properties:
+      createdAt:
+        type: string
+      externalID:
+        type: string
+      id:
+        type: string
+      source:
+        type: string
+    type: object
+  http.TranscriptionResponse:
+    properties:
+      meeting:
+        $ref: '#/definitions/domain.Meeting'
+      summary:
+        $ref: '#/definitions/domain.Summary'
+      transcription:
+        $ref: '#/definitions/domain.Transcription'
+    type: object
+  internal_api_http.ChatRequest:
+    properties:
+      meeting_id:
+        type: string
+      question:
+        type: string
+      user_id:
+        type: string
+    type: object
+  internal_api_http.ChatResponse:
+    properties:
+      answer:
+        type: string
+    type: object
+  internal_api_http.DeleteResponse:
+    properties:
+      message:
+        type: string
+    type: object
+  internal_api_http.ErrorResponse:
+    properties:
+      error:
+        type: string
+    type: object
+  internal_api_http.ListResponse:
+    properties:
+      meetings:
+        items:
+          $ref: '#/definitions/domain.Meeting'
+        type: array
+      total:
+        type: integer
+    type: object
+  internal_api_http.LoadResponse:
+    properties:
+      meeting:
+        $ref: '#/definitions/domain.Meeting'
+      task:
+        $ref: '#/definitions/domain.ProcessingTask'
+    type: object
+  internal_api_http.SearchResponse:
+    properties:
+      count:
+        type: integer
+      meetings:
+        items:
+          $ref: '#/definitions/domain.Meeting'
+        type: array
+    type: object
+  internal_api_http.StartRequest:
+    properties:
+      source:
+        type: string
+      user_id:
+        type: string
+    type: object
+host: localhost:8080
+info:
+  contact: {}
+  description: API для умного помощника конспектирования встреч
+  title: PGC Brief API
+  version: "1.0"
+paths:
+  /chat:
+    post:
+      consumes:
+      - application/json
+      description: Задаёт вопрос LLM по материалам встреч (конкретной или всех)
+      parameters:
+      - description: Вопрос и контекст
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api_http.ChatRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Ответ от LLM
+          schema:
+            $ref: '#/definitions/internal_api_http.ChatResponse'
+        "400":
+          description: Ошибка валидации
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "403":
+          description: Доступ запрещён
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "500":
+          description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Вопрос к LLM
+      tags:
+      - chat
+  /health:
+    get:
+      description: Возвращает статус "ok" если сервер работает
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 'status: ok'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Проверка работоспособности
+      tags:
+      - system
+  /meetings:
+    get:
+      description: Возвращает список всех встреч пользователя с пагинацией
+      parameters:
+      - description: ID пользователя
+        in: query
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Список встреч
+          schema:
+            $ref: '#/definitions/internal_api_http.ListResponse'
+        "400":
+          description: user_id не указан
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "500":
+          description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Список встреч пользователя
+      tags:
+      - meetings
+  /meetings/{id}:
+    delete:
+      description: Удаляет встречу и все связанные данные (каскадно)
+      parameters:
+      - description: ID встречи
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: ID пользователя
+        in: query
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Встреча удалена
+          schema:
+            $ref: '#/definitions/internal_api_http.DeleteResponse'
+        "400":
+          description: user_id не указан
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "403":
+          description: Доступ запрещён
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "404":
+          description: Встреча не найдена
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Удаление встречи
+      tags:
+      - meetings
+    get:
+      description: Возвращает метаинформацию о встрече
+      parameters:
+      - description: ID встречи
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: ID пользователя
+        in: query
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Информация о встрече
+          schema:
+            $ref: '#/definitions/domain.Meeting'
+        "400":
+          description: user_id не указан
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "403":
+          description: Доступ запрещён
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "404":
+          description: Встреча не найдена
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Получение информации о встрече
+      tags:
+      - meetings
+  /meetings/{id}/export:
+    get:
+      description: Экспортирует транскрипцию и выжимку встречи в текстовый файл
+      parameters:
+      - description: ID встречи
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: ID пользователя
+        in: query
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: Файл с транскрипцией
+          schema:
+            type: file
+        "400":
+          description: user_id не указан
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "403":
+          description: Доступ запрещён
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "404":
+          description: Встреча не найдена
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Экспорт транскрипции в файл
+      tags:
+      - meetings
+  /meetings/{id}/retry:
+    post:
+      description: Перезапускает обработку встречи, завершившейся с ошибкой
+      parameters:
+      - description: ID встречи
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: ID пользователя
+        in: query
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Задача перезапущена
+          schema:
+            $ref: '#/definitions/domain.ProcessingTask'
+        "400":
+          description: Нельзя повторить (статус не failed)
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "403":
+          description: Доступ запрещён
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "500":
+          description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Повторная обработка встречи
+      tags:
+      - meetings
+  /meetings/{id}/status:
+    get:
+      description: Возвращает текущий статус задачи обработки
+      parameters:
+      - description: ID встречи
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: ID пользователя
+        in: query
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Статус задачи
+          schema:
+            $ref: '#/definitions/domain.ProcessingTask'
+        "400":
+          description: user_id не указан
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "403":
+          description: Доступ запрещён
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "404":
+          description: Задача не найдена
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Получение статуса обработки встречи
+      tags:
+      - meetings
+  /meetings/{id}/transcription:
+    get:
+      description: 'Возвращает полную информацию: встречу, транскрипцию и краткую
+        выжимку'
+      parameters:
+      - description: ID встречи
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: ID пользователя
+        in: query
+        name: user_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Транскрипция и выжимка
+          schema:
+            $ref: '#/definitions/http.TranscriptionResponse'
+        "400":
+          description: user_id не указан
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "403":
+          description: Доступ запрещён
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "404":
+          description: Встреча не найдена
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Получение транскрипции и выжимки
+      tags:
+      - meetings
+  /meetings/load:
+    post:
+      consumes:
+      - multipart/form-data
+      description: Загружает аудиофайл или текстовый файл для транскрибации и анализа
+      parameters:
+      - description: ID пользователя
+        in: formData
+        name: user_id
+        required: true
+        type: string
+      - description: Аудиофайл для обработки
+        in: formData
+        name: file
+        required: true
+        type: file
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Файл загружен, задача создана
+          schema:
+            $ref: '#/definitions/internal_api_http.LoadResponse'
+        "400":
+          description: Ошибка валидации
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "500":
+          description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Загрузка файла для обработки
+      tags:
+      - meetings
+  /meetings/search:
+    get:
+      description: Выполняет полнотекстовый поиск по транскрипциям и выжимкам
+      parameters:
+      - description: ID пользователя
+        in: query
+        name: user_id
+        required: true
+        type: string
+      - description: Ключевое слово для поиска
+        in: query
+        name: query
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Результаты поиска
+          schema:
+            $ref: '#/definitions/internal_api_http.SearchResponse'
+        "400":
+          description: Параметры не указаны
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "500":
+          description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Поиск встреч по ключевому слову
+      tags:
+      - meetings
+  /users/start:
+    post:
+      consumes:
+      - application/json
+      description: Регистрирует нового пользователя или возвращает существующего
+      parameters:
+      - description: Данные пользователя
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api_http.StartRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Пользователь зарегистрирован
+          schema:
+            $ref: '#/definitions/domain.User'
+        "400":
+          description: Ошибка валидации
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+        "500":
+          description: Внутренняя ошибка
+          schema:
+            $ref: '#/definitions/internal_api_http.ErrorResponse'
+      summary: Регистрация пользователя
+      tags:
+      - users
+swagger: "2.0"

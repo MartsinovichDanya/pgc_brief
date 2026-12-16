@@ -1,0 +1,819 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "description": "API для умного помощника конспектирования встреч",
+        "title": "PGC Brief API",
+        "contact": {},
+        "version": "1.0"
+    },
+    "host": "localhost:8080",
+    "basePath": "/api",
+    "paths": {
+        "/chat": {
+            "post": {
+                "description": "Задаёт вопрос LLM по материалам встреч (конкретной или всех)",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "Вопрос к LLM",
+                "parameters": [
+                    {
+                        "description": "Вопрос и контекст",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ChatRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Ответ от LLM",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ChatResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Ошибка валидации",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Доступ запрещён",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/health": {
+            "get": {
+                "description": "Возвращает статус \"ok\" если сервер работает",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Проверка работоспособности",
+                "responses": {
+                    "200": {
+                        "description": "status: ok",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/meetings": {
+            "get": {
+                "description": "Возвращает список всех встреч пользователя с пагинацией",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Список встреч пользователя",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Список встреч",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ListResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "user_id не указан",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/meetings/load": {
+            "post": {
+                "description": "Загружает аудиофайл или текстовый файл для транскрибации и анализа",
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Загрузка файла для обработки",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "file",
+                        "description": "Аудиофайл для обработки",
+                        "name": "file",
+                        "in": "formData",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Файл загружен, задача создана",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.LoadResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Ошибка валидации",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/meetings/search": {
+            "get": {
+                "description": "Выполняет полнотекстовый поиск по транскрипциям и выжимкам",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Поиск встреч по ключевому слову",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Ключевое слово для поиска",
+                        "name": "query",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Результаты поиска",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.SearchResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Параметры не указаны",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/meetings/{id}": {
+            "get": {
+                "description": "Возвращает метаинформацию о встрече",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Получение информации о встрече",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID встречи",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Информация о встрече",
+                        "schema": {
+                            "$ref": "#/definitions/domain.Meeting"
+                        }
+                    },
+                    "400": {
+                        "description": "user_id не указан",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Доступ запрещён",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Встреча не найдена",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Удаляет встречу и все связанные данные (каскадно)",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Удаление встречи",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID встречи",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Встреча удалена",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.DeleteResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "user_id не указан",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Доступ запрещён",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Встреча не найдена",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/meetings/{id}/export": {
+            "get": {
+                "description": "Экспортирует транскрипцию и выжимку встречи в текстовый файл",
+                "produces": [
+                    "text/plain"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Экспорт транскрипции в файл",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID встречи",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Файл с транскрипцией",
+                        "schema": {
+                            "type": "file"
+                        }
+                    },
+                    "400": {
+                        "description": "user_id не указан",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Доступ запрещён",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Встреча не найдена",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/meetings/{id}/retry": {
+            "post": {
+                "description": "Перезапускает обработку встречи, завершившейся с ошибкой",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Повторная обработка встречи",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID встречи",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Задача перезапущена",
+                        "schema": {
+                            "$ref": "#/definitions/domain.ProcessingTask"
+                        }
+                    },
+                    "400": {
+                        "description": "Нельзя повторить (статус не failed)",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Доступ запрещён",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/meetings/{id}/status": {
+            "get": {
+                "description": "Возвращает текущий статус задачи обработки",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Получение статуса обработки встречи",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID встречи",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Статус задачи",
+                        "schema": {
+                            "$ref": "#/definitions/domain.ProcessingTask"
+                        }
+                    },
+                    "400": {
+                        "description": "user_id не указан",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Доступ запрещён",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Задача не найдена",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/meetings/{id}/transcription": {
+            "get": {
+                "description": "Возвращает полную информацию: встречу, транскрипцию и краткую выжимку",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "meetings"
+                ],
+                "summary": "Получение транскрипции и выжимки",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "ID встречи",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "ID пользователя",
+                        "name": "user_id",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Транскрипция и выжимка",
+                        "schema": {
+                            "$ref": "#/definitions/http.TranscriptionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "user_id не указан",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Доступ запрещён",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Встреча не найдена",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/users/start": {
+            "post": {
+                "description": "Регистрирует нового пользователя или возвращает существующего",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "users"
+                ],
+                "summary": "Регистрация пользователя",
+                "parameters": [
+                    {
+                        "description": "Данные пользователя",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.StartRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Пользователь зарегистрирован",
+                        "schema": {
+                            "$ref": "#/definitions/domain.User"
+                        }
+                    },
+                    "400": {
+                        "description": "Ошибка валидации",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Внутренняя ошибка",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api_http.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "domain.Meeting": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "fileName": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "type": "string"
+                },
+                "userID": {
+                    "type": "string"
+                }
+            }
+        },
+        "domain.ProcessingTask": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "meetingID": {
+                    "type": "string"
+                },
+                "status": {
+                    "$ref": "#/definitions/domain.TaskStatus"
+                },
+                "updatedAt": {
+                    "type": "string"
+                }
+            }
+        },
+        "domain.Summary": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "meetingID": {
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "domain.TaskStatus": {
+            "type": "string",
+            "enum": [
+                "created",
+                "processing",
+                "transcribed",
+                "summarized",
+                "completed",
+                "failed"
+            ],
+            "x-enum-varnames": [
+                "TaskStatusCreated",
+                "TaskStatusProcessing",
+                "TaskStatusTranscribed",
+                "TaskStatusSummarized",
+                "TaskStatusCompleted",
+                "TaskStatusFailed"
+            ]
+        },
+        "domain.Transcription": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "meetingID": {
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "domain.User": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "externalID": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.TranscriptionResponse": {
+            "type": "object",
+            "properties": {
+                "meeting": {
+                    "$ref": "#/definitions/domain.Meeting"
+                },
+                "summary": {
+                    "$ref": "#/definitions/domain.Summary"
+                },
+                "transcription": {
+                    "$ref": "#/definitions/domain.Transcription"
+                }
+            }
+        },
+        "internal_api_http.ChatRequest": {
+            "type": "object",
+            "properties": {
+                "meeting_id": {
+                    "type": "string"
+                },
+                "question": {
+                    "type": "string"
+                },
+                "user_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_http.ChatResponse": {
+            "type": "object",
+            "properties": {
+                "answer": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_http.DeleteResponse": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_http.ErrorResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api_http.ListResponse": {
+            "type": "object",
+            "properties": {
+                "meetings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.Meeting"
+                    }
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api_http.LoadResponse": {
+            "type": "object",
+            "properties": {
+                "meeting": {
+                    "$ref": "#/definitions/domain.Meeting"
+                },
+                "task": {
+                    "$ref": "#/definitions/domain.ProcessingTask"
+                }
+            }
+        },
+        "internal_api_http.SearchResponse": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "meetings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain.Meeting"
+                    }
+                }
+            }
+        },
+        "internal_api_http.StartRequest": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string"
+                },
+                "user_id": {
+                    "type": "string"
+                }
+            }
+        }
+    }
+}
